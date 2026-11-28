@@ -1,6 +1,6 @@
 # Android D0 debloat runbook (Phase D0)
 
-Operator procedure. Run it by hand with the phone attached; an agent must not execute `apply`, `promote`, or `rollback`.
+Operator procedure. Run it by hand with the phone attached; an agent must not execute `apply` or `promote`.
 
 ## Contents
 
@@ -12,7 +12,7 @@ Operator procedure. Run it by hand with the phone attached; an agent must not ex
 - [Feature checkpoints](#feature-checkpoints)
 - [Tier-2 promotion](#tier-2-promotion)
 - [Final enrollment (after D0)](#final-enrollment-after-d0)
-- [Rollback](#rollback)
+- [Recovery](#recovery)
 - [Troubleshooting](#troubleshooting)
 - [Risk notes](#risk-notes)
 
@@ -29,10 +29,10 @@ Self-contained. Does not depend on the gitignored planning tree. Applies only to
 
 ## Command semantics (read this before trusting `check`/`verify`)
 
-- `debloat check` — **pre-flight safety gate**: fingerprint match, manifest schema, critical/denylist intersection, runtime device-admin intersection, role refusals, batch structure, single IME. Package *presence* is advisory (printed as `WARN`, never an error) because presence is a lifecycle fact, not a safety fact: Tier 1's goal state is absence, so an absent Tier 1 is either already removed or absent from this ROM variant — both fine. Tier 2 also ends in removal (disable → promote → uninstall), so the same applies.
+- `debloat check` — **pre-flight safety gate**: fingerprint match, manifest schema, critical/denylist intersection, runtime device-admin intersection, role refusals, batch structure, single IME. Package presence: Tier 1 absence is advisory (WARN) — already removed or absent from this ROM variant. Tier 2 absence is a hard error — disable-first requires the package to exist (debloat.py validate).
 - `debloat verify` — **post-state gate**: Tier 1 absent, Tier 2 present+disabled, refused roles held, single IME. This is the command that confirms apps from a batch were actually removed. `verify --batch N` scopes to one batch; `verify` (no arg) covers all.
-- `debloat apply` is **idempotent**: entries already absent are skipped (`skip`), recorded in `applied.tsv`, and never written to `restore.sh` (nothing to undo). Re-running a batch converges state.
-- `verify`'s Tier 2 rule assumes the **disable-first** stage. This cycle defers `promote`, so Tier 2 stays present+disabled. If `promote` is ever run, revisit verify's Tier 2 expectation (absent post-promote) — deferred work.
+- `debloat apply` is **idempotent**: entries already in the target state are skipped (`skip`) and logged in `applied.tsv` (nothing to undo; there is no restore script). Re-running a batch converges state.
+- `verify`'s Tier 2 rule accepts disabled **or** already uninstalled (absent). This cycle defers `promote`, so Tier 2 stays present+disabled. `promote` does not break `verify`.
 
 ## Preconditions
 
@@ -47,7 +47,7 @@ Self-contained. Does not depend on the gitignored planning tree. Applies only to
 | batch | focus |
 |---|---|
 | 0 | canary (YouTube) |
-| 1 | all Tier 1 except canary and Chrome (64) |
+| 1 | all Tier 1 except canary and Chrome (65) |
 | 2 | all Tier 2, disable-first (29) |
 | 3 | Chrome (alone, last) |
 
@@ -56,14 +56,14 @@ Per-batch package lists: `debloat plan --batch N`.
 ## Per-batch procedure
 
 1. `debloat plan --batch N` — review the list.
-2. `debloat apply --batch N --yes` (or interactive) — executes one batch, snapshots first.
+2. `debloat apply --batch N --yes` (or interactive) — executes one batch, logs to `applied.tsv`.
 3. `debloat verify --batch N` — tier 1 absent, tier 2 disabled, roles unchanged.
 4. Manual checks: calls, SMS, fingerprint unlock, screenshot, Settings, camera as applicable. (Post-enrollment batches also require agent green in console.)
 5. Only then proceed to the next batch.
 
 No mandatory reboot between batches — reboot and re-check calls/SMS after batch 1 if anything looks off.
 
-On failure: `debloat apply` stops at the first failing package and prints `bash <snapshot>/restore.sh`.
+On failure: `debloat apply` stops at the first failing package and prints the manual restore command for it.
 
 ## Feature checkpoints
 
@@ -81,7 +81,7 @@ Deferred during this end-to-end reorder test. Tier 2 stays disabled (accepted D0
 debloat promote --batch 2 --confirm-clean-reboot --yes
 ```
 
-Promotes disabled Tier-2 entries to `pm uninstall --user 0`.
+Promotes disabled Tier-2 entries to `pm uninstall --user <N>` (default 0).
 
 ## Final enrollment (after D0)
 
@@ -94,19 +94,22 @@ Promotes disabled Tier-2 entries to `pm uninstall --user 0`.
 
 If a policy-sync step fails, establish whether it stopped before or after writes (`_apply_links` / restrictions PUT) before deciding on rollback — a failure at the read-only `_catalog` GET needs none. Once the fix passes acceptance verification, re-run step 1 (expect 0), then step 4 as `python3 lib/67-mdm-provision.py --enroll` (prompts for admin login and password). If the device row or cached QR key has since been removed, run step 3 (`--ensure-device`) first. A failure after writes must not be assumed read-only.
 
-## Rollback
+## Recovery
 
-1. `bash ~/.local/state/mdm/debloat/<ts>/restore.sh [serial]` — runs `cmd package install-existing --user 0` / `pm enable`.
-2. `debloat rollback --last --yes` (fingerprint-guarded).
-3. Last resort: factory reset → re-enroll (Path A, rehearsed 2026-11-16). ADB stays on (D13).
+The runner keeps no restore script and has no `rollback` subcommand. Revert by hand:
+
+1. Tier 1: `adb shell cmd package install-existing --user 0 <pkg>` (restores from the system partition).
+2. Tier 2: `adb shell pm enable --user 0 <pkg>`.
+3. `applied.tsv` records what changed.
+4. Last resort: factory reset → re-enroll (Path A, rehearsed 2026-11-16). ADB stays on (D13).
 
 ## Troubleshooting
 
 - `DELETE_FAILED_OWNER_BLOCKED` / `DELETE_FAILED_DEVICE_POLICY_MANAGER`: DO is blocking; stop and reassess.
 - adb flapping (USB enumerated, `adb devices` empty): `adb kill-server && adb start-server`, re-seat cable, unlock phone.
 - `pm uninstall --help` returns `Error: Unknown option: --help` on this build; use `pm help`.
-- `cmd package install-existing` is present (AOSP 8.0+); rollback viable.
-- YouTube rollback restores the `/product` base, not the `/data` update.
+- `cmd package install-existing` is present (AOSP 8.0+); manual restore viable (the runner has no rollback subcommand).
+- YouTube restore restores the `/product` base, not the `/data` update.
 - `com.google.android.ims` is Carrier Services/RCS, already disabled; never touch.
 
 ## Risk notes
