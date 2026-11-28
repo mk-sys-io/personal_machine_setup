@@ -4,7 +4,14 @@
   // by running opencode here.
   "$schema": "https://opencode.ai/config.json",
   "default_agent": "plan",
-  "model": "nano-gpt/z-ai/glm-5.3-flash",
+  // WORKAROUND: OpenCode v2.4.2 has no working model-level allowlist for a
+  // catalog provider. `whitelist`/`blacklist` are accepted by the schema but
+  // ignored in V2 (migration guide; issue #61110), and the PR adding
+  // `models["*"]: { "disabled": true }` is not in this build. Denying the
+  // built-in `nano-gpt` provider hides its whole catalog; the selected model
+  // is re-exposed under a separate provider ID below. Revert this and the
+  // custom provider once OpenCode supports `models["*"]`.
+  "policies": [{ "action": "provider.use", "resource": "nano-gpt", "effect": "deny" }],
   "compaction": {
     "auto": false
   },
@@ -208,8 +215,9 @@
   // `{env:VAR}` resolves to "" when unset — and "" is not `undefined`, so opencode will
   // NOT fall back to the TUI-stored key. TUI-managed providers (added via /connect,
   // not listed here): omit `apiKey`; the key lives in auth.json, never in git.
-  // V1 `whitelist` keys were omitted by V2 with a warning in the server log;
-  // the explicit `models` maps below are the effective selection lists.
+  // V1 `whitelist`/`blacklist` keys are ignored by V2 (migration guide;
+  // issue #61110), so the nano-gpt catalog is hidden via the `policies`
+  // block above instead of a per-provider model list.
   "providers": {
     "opencode": {
       "models": {
@@ -220,22 +228,25 @@
         }
       }
     },
-    "nano-gpt": {
+    // Custom provider ID is required because `policies` keys off the provider
+    // ID: a provider named `nano-gpt` would also be denied. This block is
+    // the only NanoGPT model exposed in `/models`.
+    "nano-gpt-baidu": {
       "package": "aisdk:@ai-sdk/openai-compatible",
-      "name": "NanoGPT",
+      "name": "NanoGPT Baidu",
       "settings": {
         "baseURL": "https://api.nano-gpt.com/api/v1"
       },
       "models": {
-        "z-ai/glm-5.3-flash": {
-          "name": "GLM 5.3 Flash",
+        "deepseek/deepseek-v4.1-flash:thinking": {
+          "name": "DeepSeek V4.1 Flash Thinking",
           "limit": {
             "context": 1048576,
-            "output": 131072
+            "output": 384000
           },
           "body": {
             "provider": {
-              "only": ["greenference"],
+              "only": ["baidu"],
               "allow_fallbacks": false
             }
           }
