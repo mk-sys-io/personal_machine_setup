@@ -26,6 +26,14 @@
       "note": "GMS app; package ID stable across GMS-licensed devices, but may be absent on non-GMS/AOSP builds where OEM ships com.android.calendar or a vendor calendar"
     },
     {
+      "pkg": "com.google.android.apps.messaging",
+      "name": "Messages",
+      "kind": "keep_system",
+      "action": 1,
+      "show_icon": true,
+      "note": "SMS role holder (android.app.role.SMS); preinstalled GMS system app updated via Play (installer com.android.vending); live-confirmed 2026-11-28."
+    },
+    {
       "pkg": "com.x8bit.bitwarden",
       "name": "Bitwarden",
       "kind": "whitelist",
@@ -142,6 +150,14 @@
       "action": 1,
       "show_icon": true,
       "note": "OEM-specific; only camera package on this device (ADB pm list packages); profile/packages-f.txt:104"
+    },
+    {
+      "pkg": "com.sh.smart.caller",
+      "name": "Phone",
+      "kind": "keep_system",
+      "action": 1,
+      "show_icon": true,
+      "note": "DIALER role holder (android.app.role.DIALER); Transsion privileged product app at /product/priv-app/SmartCaller/SmartCaller.apk; sole dialer (no com.android.dialer); live-confirmed 2026-11-28."
     }
   ]
 }
