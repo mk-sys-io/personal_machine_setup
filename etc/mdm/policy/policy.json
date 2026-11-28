@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "comment": "Headwind-native policy; applied to the server by lib/67 --enroll.",
-  "restrictions": "no_install_unknown_sources,no_share_location,no_config_location",
+  "restrictions": "no_install_unknown_sources,no_factory_reset,no_safe_boot,no_add_user,no_remove_user,no_apps_control,no_config_default_apps,no_user_switch,no_network_reset,no_mount_physical_media,no_config_date_time",
   "apps": [
     {
       "pkg": "com.openai.chatgpt",
