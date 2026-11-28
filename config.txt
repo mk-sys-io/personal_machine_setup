@@ -123,8 +123,7 @@ MDM_DEVICE_CONFIG=Managed Launcher
 # constant, never a configured address. The forwards are ephemeral
 # (reboot / replug / adb kill-server); `python3 lib/67-mdm-provision.py
 # --ensure-channel` repairs them and mdm-channel.service (user unit,
-# installed by module 67) keeps them applied. The MDM LAN section above is
-# the inert DG-9 retirement candidate, not the canonical path.
+# installed by module 67) keeps them applied.
 
 # ── PostgreSQL (native cluster) ──
 # Host port for the native cluster. 5432 is reserved: scout-pgdb publishes
