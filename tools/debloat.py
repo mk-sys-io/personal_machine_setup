@@ -3,7 +3,7 @@
 
 Mutating CLI; needs adb + a connected device. Manifest is the only allowlist:
 etc/mdm/policy/debloat.json. Read-only by default: `plan` previews. `apply` is the only mutating subcommand
-and requires --yes or an interactive [y/N].
+and requires --yes or an interactive [y/N]. `--user N` selects the target Android user (default 0).
 
 Exit codes: 0 ok, 1 failure, 2 usage, 130 interrupted.
 Stdlib only.
@@ -137,8 +137,8 @@ def load_manifest(path):
     return m
 
 
-def installed_set(serial=None):
-    out = _shell("pm list packages", serial=serial)
+def installed_set(serial=None, user=0):
+    out = _shell(f"pm list packages --user {user}", serial=serial)
     return {
         line.split(":", 1)[1].strip()
         for line in out.splitlines()
@@ -146,8 +146,8 @@ def installed_set(serial=None):
     }
 
 
-def disabled_set(serial=None):
-    out = _shell("pm list packages -d", serial=serial)
+def disabled_set(serial=None, user=0):
+    out = _shell(f"pm list packages -d --user {user}", serial=serial)
     return {
         line.split(":", 1)[1].strip()
         for line in out.splitlines()
@@ -155,8 +155,8 @@ def disabled_set(serial=None):
     }
 
 
-def all_known_set(serial=None):
-    out = _shell("pm list packages -u", serial=serial)
+def all_known_set(serial=None, user=0):
+    out = _shell(f"pm list packages -u --user {user}", serial=serial)
     return {
         line.split(":", 1)[1].strip()
         for line in out.splitlines()
@@ -214,12 +214,13 @@ def _looks_like_remote_error(text: str) -> bool:
 
 def cmd_capture(args):
     serial = _one_device()
+    user = getattr(args, "user", 0)
     fp = fingerprint(serial)
-    inst = installed_set(serial)
-    dis = disabled_set(serial)
+    inst = installed_set(serial, user=user)
+    dis = disabled_set(serial, user=user)
     roles = parse_roles(serial)
     ime = parse_ime(serial)
-    tp = _shell("pm list packages -3", serial=serial)
+    tp = _shell(f"pm list packages -3 --user {user}", serial=serial)
     third = [
         line.split(":", 1)[1].strip()
         for line in tp.splitlines()
@@ -248,7 +249,7 @@ def cmd_capture(args):
     return 0
 
 
-def validate_manifest(manifest, serial=None):
+def validate_manifest(manifest, serial=None, user=0):
     errors = []
     warnings = []
     fp_expected = manifest.get("fingerprint")
@@ -267,7 +268,7 @@ def validate_manifest(manifest, serial=None):
         dupes = [p for p in set(pkgs) if pkgs.count(p) > 1]
         errors.append(f"duplicate packages: {dupes}")
 
-    known = all_known_set(serial) if serial else set()
+    known = all_known_set(serial, user=user) if serial else set()
     roles = parse_roles(serial) if serial else {}
     ime_list = parse_ime(serial) if serial else []
     if serial and not roles:
@@ -370,7 +371,8 @@ def validate_manifest(manifest, serial=None):
 def cmd_check(args):
     manifest = load_manifest(args.manifest)
     serial = _one_device()
-    errors, warnings, _ = validate_manifest(manifest, serial=serial)
+    user = getattr(args, "user", 0)
+    errors, warnings, _ = validate_manifest(manifest, serial=serial, user=user)
     for w in warnings:
         print(f"WARN: {w}", file=sys.stderr)
     n = len(manifest["entries"])
@@ -418,7 +420,8 @@ def cmd_check(args):
 def cmd_plan(args):
     manifest = load_manifest(args.manifest)
     serial = _one_device()
-    errors, warnings, _ = validate_manifest(manifest, serial=serial)
+    user = getattr(args, "user", 0)
+    errors, warnings, _ = validate_manifest(manifest, serial=serial, user=user)
     for w in warnings:
         print(f"WARN: {w}", file=sys.stderr)
     if errors:
@@ -481,7 +484,9 @@ def _snapshot(serial, path):
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _apply_one(manifest, serial, batch: int, state_dir, *, yes: bool) -> int:
+def _apply_one(
+    manifest, serial, batch: int, state_dir, *, yes: bool, user: int = 0
+) -> int:
     batch_entries = [
         e
         for e in manifest["entries"]
@@ -503,96 +508,86 @@ def _apply_one(manifest, serial, batch: int, state_dir, *, yes: bool) -> int:
             return 1
 
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    snap_dir = state_dir / f"{ts}-b{batch}"
-    snap_dir.mkdir(parents=True, exist_ok=True)
-
-    # snapshot before
-    _snapshot(serial, snap_dir / "before.tsv")
+    log_dir = state_dir / f"{ts}-b{batch}"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    applied_path = log_dir / "applied.tsv"
 
     applied = []
     failed = None
-    known = all_known_set(serial)
-    for e in batch_entries:
-        pkg = e["pkg"]
-        # idempotent: skip entries already absent (already removed or never present).
-        # Skips are recorded as "skip" and excluded from restore.sh (nothing to undo).
-        if pkg not in known:
-            applied.append((pkg, e["action"], "skip", "not present on device"))
-            print(f"skip: {e['action']} {pkg}", file=sys.stderr)
-            continue
-        if e["action"] == "uninstall-user0":
-            r = _adb(
-                "shell", f"pm uninstall --user 0 {pkg}", serial=serial, timeout=120
-            )
-        elif e["action"] == "disable-first":
-            r = _adb(
-                "shell", f"pm disable-user --user 0 {pkg}", serial=serial, timeout=120
-            )
-        else:
-            r = None
-        combined = (r.stdout or "") + (r.stderr or "") if r is not None else ""
-        remote_err = _looks_like_remote_error(combined)
-        if e["action"] == "uninstall-user0":
-            ok = (
-                r is not None
-                and r.returncode == 0
-                and "Success" in combined
-                and not remote_err
-            )
-        elif e["action"] == "disable-first":
-            ok = r is not None and r.returncode == 0 and not remote_err
-        else:
-            ok = False
-        applied.append((pkg, e["action"], "ok" if ok else "FAIL", combined.strip()))
-        if not ok:
-            failed = pkg
-            break
-
-    # write applied.tsv
-    with open(snap_dir / "applied.tsv", "w", encoding="utf-8") as f:
-        for pkg, action, status, msg in applied:
+    known = installed_set(serial, user=user)
+    with open(applied_path, "w", encoding="utf-8") as f:
+        for e in batch_entries:
+            pkg = e["pkg"]
+            tier = e.get("tier")
+            if pkg not in known:
+                if tier == 1:
+                    reason = (
+                        "not present on device (already removed or absent from ROM)"
+                    )
+                else:
+                    reason = f"already uninstalled for user {user} (target state)"
+                applied.append((pkg, e["action"], "skip", reason))
+                print(f"skip: {e['action']} {pkg}", file=sys.stderr)
+                f.write("{}\t{}\t{}\t{}\n".format(pkg, e["action"], "skip", reason))
+                f.flush()
+                continue
+            if e["action"] == "uninstall-user0":
+                r = _adb(
+                    "shell",
+                    f"pm uninstall --user {user} {pkg}",
+                    serial=serial,
+                    timeout=120,
+                )
+            elif e["action"] == "disable-first":
+                r = _adb(
+                    "shell",
+                    f"pm disable-user --user {user} {pkg}",
+                    serial=serial,
+                    timeout=120,
+                )
+            else:
+                r = None
+            combined = (r.stdout or "") + (r.stderr or "") if r is not None else ""
+            remote_err = _looks_like_remote_error(combined)
+            if e["action"] == "uninstall-user0":
+                ok = (
+                    r is not None
+                    and r.returncode == 0
+                    and "Success" in combined
+                    and not remote_err
+                )
+            elif e["action"] == "disable-first":
+                ok = r is not None and r.returncode == 0 and not remote_err
+            else:
+                ok = False
+            status = "ok" if ok else "FAIL"
+            applied.append((pkg, e["action"], status, combined.strip()))
             f.write(
-                "{}\t{}\t{}\t{}\n".format(pkg, action, status, msg.replace("\n", " "))
+                "{}\t{}\t{}\t{}\n".format(
+                    pkg, e["action"], status, combined.strip().replace("\n", " ")
+                )
             )
-
-    # restore.sh
-    restore_lines = [
-        "#!/usr/bin/env bash",
-        "set -e",
-        "SERIAL=${1:-}",
-        'ADB="adb"',
-        'if [ -n "$SERIAL" ]; then ADB="adb -s $SERIAL"; fi',
-    ]
-    for pkg, action, status, _msg in applied:
-        if status != "ok":
-            continue
-        if action == "uninstall-user0":
-            restore_lines.append(
-                f'$ADB shell "cmd package install-existing --user 0 {pkg}"'
-            )
-        elif action == "disable-first":
-            restore_lines.append(f'$ADB shell "pm enable {pkg}"')
-    restore_lines.append('echo "rollback done"')
-    (snap_dir / "restore.sh").write_text(
-        "\n".join(restore_lines) + "\n", encoding="utf-8"
-    )
-    import os
-
-    os.chmod(snap_dir / "restore.sh", 0o755)
+            f.flush()
+            if not ok:
+                failed = pkg
+                break
 
     for pkg, action, status, msg in applied:
         print(f"{status}: {action} {pkg}", file=sys.stderr)
-        if msg and status != "ok":
+        if msg and status not in ("ok", "skip"):
             print("   " + msg, file=sys.stderr)
 
     if failed:
+        if any(a[0] == failed and a[1] == "uninstall-user0" for a in applied):
+            hint = f"adb shell cmd package install-existing --user {user} {failed}"
+        else:
+            hint = f"adb shell pm enable --user {user} {failed}"
         print(
-            f"FAILED on {failed} — stopped. Rollback: bash {snap_dir}/restore.sh",
+            f"FAILED on {failed} — stopped. Restore manually: {hint}",
             file=sys.stderr,
         )
         return 1
-    print(f"snapshot: {snap_dir}", file=sys.stderr)
-    print(f"rollback: bash {snap_dir}/restore.sh", file=sys.stderr)
+    print(f"log: {applied_path}", file=sys.stderr)
     return 0
 
 
@@ -609,7 +604,8 @@ def cmd_apply(args):
         return 2
     manifest = load_manifest(args.manifest)
     serial = _one_device()
-    errors, _warnings, _ = validate_manifest(manifest, serial=serial)
+    user = getattr(args, "user", 0)
+    errors, _warnings, _ = validate_manifest(manifest, serial=serial, user=user)
     if errors:
         for e in errors:
             print(f"FAIL: {e}", file=sys.stderr)
@@ -617,7 +613,7 @@ def cmd_apply(args):
 
     state = _state_dir(args)
     if not args.each:
-        return _apply_one(manifest, serial, args.batch, state, yes=args.yes)
+        return _apply_one(manifest, serial, args.batch, state, yes=args.yes, user=user)
     batches = sorted(
         {
             e["batch"]
@@ -640,11 +636,11 @@ def cmd_apply(args):
             f"== batch {b} ({count} entries, {n}/{len(batches)}) ==",
             file=sys.stderr,
         )
-        rc = _apply_one(manifest, serial, b, state, yes=args.yes)
+        rc = _apply_one(manifest, serial, b, state, yes=args.yes, user=user)
         if rc != 0:
             print(f"error: stopped at batch {b}", file=sys.stderr)
             return rc
-        failures, checked = _verify_state(manifest, serial, b)
+        failures, checked = _verify_state(manifest, serial, b, user=user)
         if failures:
             for f in failures:
                 print(f"FAIL: {f}", file=sys.stderr)
@@ -669,10 +665,10 @@ def cmd_apply(args):
     return 0
 
 
-def _verify_state(manifest, serial, batch):
+def _verify_state(manifest, serial, batch, user=0):
     """Return (failures, checked) for one batch, or for all batches when batch is None."""
-    inst = installed_set(serial)
-    dis = disabled_set(serial)
+    inst = installed_set(serial, user=user)
+    dis = disabled_set(serial, user=user)
     roles = parse_roles(serial)
 
     failures = []
@@ -685,9 +681,8 @@ def _verify_state(manifest, serial, batch):
             if e["pkg"] in inst:
                 failures.append("tier1 still installed: {}".format(e["pkg"]))
         elif e["tier"] == 2:
-            if e["pkg"] not in inst:
-                failures.append("tier2 missing: {}".format(e["pkg"]))
-            elif e["pkg"] not in dis:
+            # absent (uninstalled) satisfies the target state; present must be disabled
+            if e["pkg"] in inst and e["pkg"] not in dis:
                 failures.append("tier2 not disabled: {}".format(e["pkg"]))
 
     # Refused roles must still be held; override roles may become unheld.
@@ -706,7 +701,8 @@ def _verify_state(manifest, serial, batch):
 def cmd_verify(args):
     manifest = load_manifest(args.manifest)
     serial = _one_device()
-    failures, checked = _verify_state(manifest, serial, args.batch)
+    user = getattr(args, "user", 0)
+    failures, checked = _verify_state(manifest, serial, args.batch, user=user)
 
     if failures:
         for f in failures:
@@ -736,18 +732,7 @@ def cmd_promote(args):
         return stop
     manifest = load_manifest(args.manifest)
     serial = _one_device()
-    state = _state_dir(args)
-    # find latest snapshot
-    snaps = sorted(state.iterdir()) if state.exists() else []
-    if not snaps:
-        print("no snapshots found", file=sys.stderr)
-        return 1
-    snap_dir = snaps[-1]
-    if args.ts:
-        snap_dir = state / args.ts
-    if not snap_dir.exists():
-        print(f"snapshot not found: {snap_dir}", file=sys.stderr)
-        return 1
+    user = getattr(args, "user", 0)
 
     batch = args.batch
     tier2_entries = [
@@ -766,14 +751,16 @@ def cmd_promote(args):
             print("aborted", file=sys.stderr)
             return 1
 
-    dis = disabled_set(serial)
+    dis = disabled_set(serial, user=user)
     failed = None
     for e in tier2_entries:
         pkg = e["pkg"]
         if pkg not in dis:
             print(f"SKIP (not disabled): {pkg}", file=sys.stderr)
             continue
-        r = _adb("shell", f"pm uninstall --user 0 {pkg}", serial=serial, timeout=120)
+        r = _adb(
+            "shell", f"pm uninstall --user {user} {pkg}", serial=serial, timeout=120
+        )
         combined = (r.stdout or "") + (r.stderr or "")
         ok = (
             r.returncode == 0
@@ -786,51 +773,7 @@ def cmd_promote(args):
             break
     if failed:
         return 1
-    # record promoted
-    with open(snap_dir / "promoted.txt", "a", encoding="utf-8") as f:
-        f.write(f"batch {batch} promoted {datetime.now(timezone.utc).isoformat()}\n")
-    return 0
-
-
-def cmd_rollback(args):
-    stop = _require_tty(args, "debloat rollback --last --yes")
-    if stop is not None:
-        return stop
-    state = _state_dir(args)
-    if args.last:
-        snaps = sorted(state.iterdir()) if state.exists() else []
-        if not snaps:
-            print("no snapshots", file=sys.stderr)
-            return 1
-        snap_dir = snaps[-1]
-    elif args.ts:
-        snap_dir = state / args.ts
-    else:
-        print("rollback requires --ts or --last", file=sys.stderr)
-        return 2
-    if not snap_dir.exists():
-        print(f"snapshot not found: {snap_dir}", file=sys.stderr)
-        return 1
-    serial = _one_device()
-    fp_live = fingerprint(serial)
-    manifest = load_manifest(args.manifest)
-    if fp_live != manifest.get("fingerprint"):
-        print("fingerprint mismatch — refusing rollback", file=sys.stderr)
-        return 1
-    restore = snap_dir / "restore.sh"
-    if not restore.exists():
-        print("restore.sh missing", file=sys.stderr)
-        return 1
-    if not args.yes:
-        print(f"Rollback using {restore}", file=sys.stderr)
-        if not _confirm("Proceed?"):
-            print("aborted", file=sys.stderr)
-            return 1
-    r = subprocess.run(["bash", str(restore), serial], capture_output=True, text=True)
-    print(r.stdout)
-    if r.returncode != 0:
-        print(r.stderr, file=sys.stderr)
-        return 1
+    print(f"promote: batch {batch} done", file=sys.stderr)
     return 0
 
 
@@ -838,6 +781,7 @@ def main(argv=None):
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--manifest", default=argparse.SUPPRESS)
     common.add_argument("--state-dir", default=argparse.SUPPRESS)
+    common.add_argument("--user", type=int, default=argparse.SUPPRESS)
 
     ap = argparse.ArgumentParser(
         prog="debloat",
@@ -851,6 +795,9 @@ def main(argv=None):
         default=str(get_repo_root() / "etc" / "mdm" / "policy" / "debloat.json"),
     )
     ap.add_argument("--state-dir", default=None)
+    ap.add_argument(
+        "--user", type=int, default=0, help="target Android user id (default 0)"
+    )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser(
@@ -918,17 +865,6 @@ def main(argv=None):
     p.add_argument("--confirm-clean-reboot", action="store_true")
     p.add_argument("--yes", action="store_true")
     p.set_defaults(func=cmd_promote)
-
-    p = sub.add_parser(
-        "rollback",
-        parents=[common],
-        help="restore a snapshot (fingerprint-guarded)",
-    )
-    g = p.add_mutually_exclusive_group(required=True)
-    g.add_argument("--ts", default=None)
-    g.add_argument("--last", action="store_true")
-    p.add_argument("--yes", action="store_true")
-    p.set_defaults(func=cmd_rollback)
 
     args = ap.parse_args(argv)
     json_mode = getattr(args, "json", False)
