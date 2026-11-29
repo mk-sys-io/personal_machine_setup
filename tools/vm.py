@@ -25,6 +25,7 @@ import grp
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,11 @@ EXIT_OK = 0
 EXIT_FAIL = 1
 EXIT_USAGE = 2
 EXIT_SIGINT = 130
+
+
+class PrivilegeError(Exception):
+    """Raised when sudo cannot escalate non-interactively."""
+
 
 CONFIG_ENV = Path.home() / ".config" / "linux_setup" / "config.txt"
 
@@ -151,7 +157,46 @@ def sudo_run(
     cmd: list[str], *, check: bool = True, capture: bool = False
 ) -> subprocess.CompletedProcess[str]:
     """Run a command via sudo (VM storage and libvirt are root-owned)."""
-    return run(["sudo", *cmd], check=check, capture=capture)
+    argv = ["sudo", "-n", *cmd] if not sys.stdin.isatty() else ["sudo", *cmd]
+    try:
+        return run(argv, check=check, capture=capture)
+    except subprocess.CalledProcessError as exc:
+        if not sys.stdin.isatty():
+            raise PrivilegeError from exc
+        raise
+
+
+def _exists(path: Path | str, *, directory: bool = False) -> bool | None:
+    """True/False for exists/absent; None if the sudo check itself failed."""
+    flag = "-d" if directory else "-f"
+    result = sudo_run(["test", flag, str(path)], check=False, capture=True)
+    if result.returncode == 0:
+        return True
+    if result.returncode == 1 and not result.stderr.strip():
+        return False
+    print(
+        f"error: cannot check {path} (sudo exit {result.returncode}); "
+        "run 'sudo -v' in a terminal, then re-run.",
+        file=sys.stderr,
+    )
+    return None
+
+
+def _stat_size(path: Path | str, divisor: int, unit: str) -> str | None:
+    """Return a formatted file size, or None after printing an error."""
+    stat = sudo_run(["stat", "-c", "%s", str(path)], check=False, capture=True)
+    if stat.returncode != 0:
+        print(f"error: cannot stat {path}", file=sys.stderr)
+        return None
+    try:
+        size = int(stat.stdout.strip())
+    except ValueError:
+        print(
+            f"error: invalid size from stat for {path}: {stat.stdout.strip()!r}",
+            file=sys.stderr,
+        )
+        return None
+    return f"{size / divisor:.1f} {unit}"
 
 
 def virsh(*args: str, check: bool = True) -> subprocess.CompletedProcess[str] | None:
@@ -182,9 +227,7 @@ def virsh_fail(
 ) -> bool:
     """Report a failed virsh call cleanly. Returns True if the call failed (caller returns 1)."""
     if result is None:
-        print(
-            f"error: {action} — virsh not installed (run 'make all')", file=sys.stderr
-        )
+        print("error: virsh not installed (run 'make all')", file=sys.stderr)
         return True
     if result.returncode != 0:
         print(f"error: {action}", file=sys.stderr)
@@ -244,7 +287,11 @@ def write_ssh_config(ip: str) -> None:
                 lines.append(line)
 
     lines.append(entry)
-    SSH_CONFIG.write_text("".join(lines))
+    try:
+        SSH_CONFIG.write_text("".join(lines))
+    except OSError as exc:
+        print(f"warning: cannot write {SSH_CONFIG}: {exc}", file=sys.stderr)
+        return
     print(f"ssh config updated: Host vm -> {ip}", file=sys.stderr)
 
 
@@ -259,35 +306,6 @@ def _get_active_disk() -> str:
                 if start != -1 and end != -1:
                     return line[start + 1 : end]
     return str(OVERLAY_DIR / f"{VM_NAME}.qcow2")
-
-
-def _get_base_overlay_name() -> str | None:
-    """Return the base overlay's file name (the oldest .qcow2 in OVERLAY_DIR)."""
-    listing = sudo_run(
-        [
-            "find",
-            str(OVERLAY_DIR),
-            "-maxdepth",
-            "1",
-            "-name",
-            "*.qcow2",
-            "-printf",
-            "%T@ %f\n",
-        ],
-        check=False,
-        capture=True,
-    )
-    if listing.returncode != 0:
-        return None
-    files = []
-    for line in listing.stdout.splitlines():
-        parts = line.split(" ", 1)
-        if len(parts) == 2:
-            files.append((float(parts[0]), parts[1]))
-    if not files:
-        return None
-    files.sort()
-    return files[0][1]
 
 
 def _validate_name_arg(
@@ -330,13 +348,26 @@ def confirm(question: str) -> bool:
         return False
 
 
+def _rerun_hint(args: argparse.Namespace, flag: str) -> str:
+    """Build the exact re-run command for the current subcommand."""
+    parts = ["vm", args.cmd]
+    if getattr(args, "snapshot_cmd", None):
+        parts.append(args.snapshot_cmd)
+    if getattr(args, "name", None):
+        parts.append(str(args.name))
+    parts.append(flag)
+    return " ".join(parts)
+
+
 def require_consent(args: argparse.Namespace, question: str) -> int | None:
     """None means proceed; an int is the exit code to stop with."""
-    if getattr(args, "yes", False) or getattr(args, "force", False):
+    if getattr(args, "yes", False):
         return None
     if not sys.stdin.isatty():
-        flag = "--yes" if hasattr(args, "yes") else "--force"
-        print(f"error: no TTY; re-run: vm {args.cmd} {flag}", file=sys.stderr)
+        print(
+            f"error: no TTY; re-run: {_rerun_hint(args, '--yes')}",
+            file=sys.stderr,
+        )
         return EXIT_USAGE
     if confirm(question):
         return None
@@ -348,7 +379,7 @@ def _normalize_rc(rc: int) -> int:
     """Map child/process rc to 0 ok / 130 signal-SIGINT / 1 failure."""
     if rc == 0:
         return EXIT_OK
-    if rc < 0:
+    if rc == -signal.SIGINT:
         return EXIT_SIGINT
     return EXIT_FAIL
 
@@ -370,9 +401,15 @@ def cmd_build(args: argparse.Namespace) -> int:
     force = args.force
 
     golden = GOLDEN_DIR / "golden.qcow2"
-    if sudo_run(["test", "-f", str(golden)], check=False).returncode == 0 and not force:
+    exists = _exists(golden)
+    if exists is None:
+        return EXIT_FAIL
+    if exists:
         print(f"Golden base already exists: {golden}", file=sys.stderr)
-        stop = require_consent(args, "Rebuild golden base image?")
+        stop = require_consent(
+            args,
+            "Rebuild the golden base image and drop all overlays/snapshots?",
+        )
         if stop is not None:
             return stop
         force = True
@@ -387,10 +424,14 @@ def cmd_build(args: argparse.Namespace) -> int:
             before_mtime = before.stdout.strip()
 
     sudo_run(["mkdir", "-p", str(GOLDEN_DIR)])
-    cmd = ["sudo", "python3", str(build_script)]
+    build_cmd = ["python3", str(build_script)]
     if force:
-        cmd.append("--force")
-    result = run(cmd, check=False)
+        build_cmd.append("--force")
+    result = sudo_run(build_cmd, check=False, capture=True)
+    if result.stdout:
+        print(result.stdout, end="", file=sys.stderr)
+    if result.stderr:
+        print(result.stderr, end="", file=sys.stderr)
 
     if force:
         after = sudo_run(["stat", "-c", "%Y", str(golden)], check=False, capture=True)
@@ -447,11 +488,13 @@ def _define_and_start(disk_path: Path) -> int:
     with tempfile.NamedTemporaryFile("w", suffix=".xml", delete=False) as f:
         f.write(domain_xml)
         tmp_xml = f.name
-    sudo_run(["cp", tmp_xml, str(xml_path)])
-    Path(tmp_xml).unlink(missing_ok=True)
+    try:
+        sudo_run(["cp", tmp_xml, str(xml_path)])
+    finally:
+        Path(tmp_xml).unlink(missing_ok=True)
 
     result = virsh("define", str(xml_path), check=False)
-    if virsh_fail(result, "failed to define domain"):
+    if virsh_fail(result, "failed to define VM"):
         return EXIT_FAIL
 
     result = virsh("start", VM_NAME, check=False)
@@ -466,7 +509,10 @@ def _define_and_start(disk_path: Path) -> int:
 def _create_fresh_overlay(name: str) -> int:
     """Create overlay from golden, define, and start."""
     golden = GOLDEN_DIR / "golden.qcow2"
-    if sudo_run(["test", "-f", str(golden)], check=False).returncode != 0:
+    golden_exists = _exists(golden)
+    if golden_exists is None:
+        return EXIT_FAIL
+    if not golden_exists:
         print("error: golden base not found. Run 'vm build' first.", file=sys.stderr)
         return EXIT_FAIL
 
@@ -493,8 +539,12 @@ def _create_fresh_overlay(name: str) -> int:
 
 def cmd_boot(args: argparse.Namespace) -> int:
     """Boot the single overlay — resume if defined, create fresh from golden if not."""
+    requested = args.name is not None
     name = _validate_name_arg(
-        [args.name], reserved=frozenset({"golden"}), noun="overlay name"
+        [args.name] if requested else [],
+        default=VM_NAME,
+        reserved=frozenset({"golden"}),
+        noun="overlay name",
     )
     if name is None:
         return EXIT_USAGE
@@ -503,10 +553,30 @@ def cmd_boot(args: argparse.Namespace) -> int:
     if result is not None and result.returncode == 0:
         state = result.stdout.strip()
         if state == "running":
+            active_name = Path(_get_active_disk()).stem
+            if requested and name != active_name:
+                print(
+                    f"error: VM '{VM_NAME}' is running overlay '{active_name}', "
+                    f"not '{name}'. Run 'vm shutdown' first.",
+                    file=sys.stderr,
+                )
+                return EXIT_FAIL
             print(f"VM '{VM_NAME}' is already running", file=sys.stderr)
             return EXIT_OK
         active = _get_active_disk()
-        if sudo_run(["test", "-f", active], check=False).returncode == 0:
+        active_exists = _exists(active)
+        if active_exists is None:
+            return EXIT_FAIL
+        if active_exists:
+            active_name = Path(active).stem
+            if requested and name != active_name:
+                print(
+                    f"error: VM '{VM_NAME}' is defined with overlay "
+                    f"'{active_name}', not '{name}'. Run 'vm shutdown' and "
+                    "'vm destroy' first, or omit the name.",
+                    file=sys.stderr,
+                )
+                return EXIT_FAIL
             result = virsh("start", VM_NAME, check=False)
             if virsh_fail(
                 result,
@@ -532,7 +602,10 @@ def cmd_boot(args: argparse.Namespace) -> int:
             return EXIT_FAIL
 
     overlay = OVERLAY_DIR / f"{name}.qcow2"
-    if sudo_run(["test", "-f", str(overlay)], check=False).returncode == 0:
+    overlay_exists = _exists(overlay)
+    if overlay_exists is None:
+        return EXIT_FAIL
+    if overlay_exists:
         print(
             f"error: overlay '{name}.qcow2' already exists at {overlay}.\n"
             "  Refusing to delete it. Run 'vm destroy' to remove the whole chain,\n"
@@ -639,7 +712,7 @@ def cmd_view(args: argparse.Namespace) -> int:
         if not args.force:
             return EXIT_OK
 
-    rc = cmd_boot(_namespace(cmd="boot", name=VM_NAME))
+    rc = cmd_boot(_namespace(cmd="boot"))
     if rc != 0:
         return _normalize_rc(rc)
 
@@ -686,22 +759,47 @@ def cmd_view(args: argparse.Namespace) -> int:
 
 def cmd_destroy(args: argparse.Namespace) -> int:
     """Tear down the VM and delete all overlays (requires --yes to skip confirmation)."""
-    stop = require_consent(args, "Destroy the VM and all overlays?")
-    if stop is not None:
-        return stop
-
     print("This will destroy the VM and ALL overlays:", file=sys.stderr)
     result = virsh("snapshot-list", VM_NAME, "--name", check=False)
     if result is not None and result.returncode == 0 and result.stdout.split():
         print("  Snapshots:", file=sys.stderr)
         for snap in result.stdout.split():
             print(f"    - {snap}", file=sys.stderr)
-    base = _get_base_overlay_name()
-    if base:
-        print(f"  Overlay: {base}", file=sys.stderr)
+
+    overlay_dir_exists = _exists(OVERLAY_DIR, directory=True)
+    if overlay_dir_exists is None:
+        return EXIT_FAIL
+    if overlay_dir_exists:
+        listing = sudo_run(
+            [
+                "find",
+                str(OVERLAY_DIR),
+                "-maxdepth",
+                "1",
+                "-name",
+                "*.qcow2",
+                "-printf",
+                "%f\n",
+            ],
+            check=False,
+            capture=True,
+        )
+        if listing.returncode != 0:
+            print(f"error: cannot list {OVERLAY_DIR}", file=sys.stderr)
+            return EXIT_FAIL
+        if listing.stdout.strip():
+            print("  Overlays:", file=sys.stderr)
+            for line in listing.stdout.splitlines():
+                print(f"    - {line}", file=sys.stderr)
+        else:
+            print("  Overlays: none", file=sys.stderr)
     else:
         print("  Overlays: none", file=sys.stderr)
     print("  Domain definition + NVRAM", file=sys.stderr)
+
+    stop = require_consent(args, "Destroy the VM and all overlays?")
+    if stop is not None:
+        return stop
 
     result = virsh("domstate", VM_NAME, check=False)
     if result is None:
@@ -712,7 +810,9 @@ def cmd_destroy(args: argparse.Namespace) -> int:
     elif result.returncode == 0:
         state = result.stdout.strip()
         if state != "shut off":
-            virsh("destroy", VM_NAME, check=False)
+            result = virsh("destroy", VM_NAME, check=False)
+            if virsh_fail(result, f"failed to force power-off VM '{VM_NAME}'"):
+                return EXIT_FAIL
         result = virsh(
             "undefine", VM_NAME, "--snapshots-metadata", "--nvram", check=False
         )
@@ -724,74 +824,113 @@ def cmd_destroy(args: argparse.Namespace) -> int:
 
     # Delete the whole chain (base overlay + all snapshot overlays). Custom
     # overlay names are covered by the *.qcow2 glob.
-    sudo_run(["bash", "-c", f"rm -f {OVERLAY_DIR}/*.qcow2"])
+    if overlay_dir_exists:
+        result = sudo_run(
+            [
+                "find",
+                str(OVERLAY_DIR),
+                "-maxdepth",
+                "1",
+                "-name",
+                "*.qcow2",
+                "-delete",
+            ],
+            check=False,
+        )
+        if result.returncode != 0:
+            print(f"error: failed to remove overlays in {OVERLAY_DIR}", file=sys.stderr)
+            return EXIT_FAIL
     print(f"Overlays removed: {OVERLAY_DIR}", file=sys.stderr)
 
     xml_path = OVERLAY_DIR / "domain.xml"
-    if sudo_run(["test", "-f", str(xml_path)], check=False).returncode == 0:
-        sudo_run(["rm", "-f", str(xml_path)])
+    xml_exists = _exists(xml_path)
+    if xml_exists is None:
+        return EXIT_FAIL
+    if xml_exists:
+        result = sudo_run(["rm", "-f", str(xml_path)], check=False)
+        if result.returncode != 0:
+            print(f"error: failed to remove {xml_path}", file=sys.stderr)
+            return EXIT_FAIL
 
     return EXIT_OK
 
 
 def cmd_status(args: argparse.Namespace) -> int:
     """Show VM state, overlay, and snapshot info."""
+    failed = False
+
     print("=== Golden Base ===")
     golden = GOLDEN_DIR / "golden.qcow2"
-    if sudo_run(["test", "-f", str(golden)], check=False).returncode == 0:
-        size = int(
-            sudo_run(
-                ["stat", "-c", "%s", str(golden)], check=False, capture=True
-            ).stdout.strip()
-        )
-        print(f"  {golden} ({size / (1024**3):.1f} GiB)")
+    golden_exists = _exists(golden)
+    if golden_exists is None:
+        failed = True
+    elif golden_exists:
+        size = _stat_size(golden, 1024**3, "GiB")
+        if size is None:
+            failed = True
+        else:
+            print(f"  {golden} ({size})")
     else:
         print("  (not built)")
 
     print("\n=== Overlay ===")
     active = _get_active_disk()
-    if sudo_run(["test", "-f", active], check=False).returncode == 0:
-        size = int(
-            sudo_run(
-                ["stat", "-c", "%s", active], check=False, capture=True
-            ).stdout.strip()
-        )
-        print(f"  {active} ({size / (1024**2):.1f} MiB)")
+    active_exists = _exists(active)
+    if active_exists is None:
+        failed = True
+    elif active_exists:
+        size = _stat_size(active, 1024**2, "MiB")
+        if size is None:
+            failed = True
+        else:
+            print(f"  {active} ({size})")
     else:
         print("  (none)")
 
     print("\n=== Snapshots ===")
     result = virsh("snapshot-list", VM_NAME, check=False)
     if result is None:
-        print("  (virsh not installed — run 'make all' to install libvirt)")
+        print("  error: virsh not installed (run 'make all')", file=sys.stderr)
+        failed = True
     elif result.returncode == 0:
         print(result.stdout)
         current = virsh("snapshot-current", VM_NAME, "--name", check=False)
         if current is not None and current.returncode == 0 and current.stdout.strip():
             print(f"  current: {current.stdout.strip()}")
     else:
-        print("  (none)")
+        print("  error: cannot list snapshots (libvirt unavailable)", file=sys.stderr)
+        failed = True
 
     print("\n=== Libvirt ===")
     result = virsh("list", "--all", check=False)
     if result is None:
-        print("  (virsh not installed — run 'make all' to install libvirt)")
+        print("  error: virsh not installed (run 'make all')", file=sys.stderr)
+        failed = True
     elif result.returncode == 0:
         print(result.stdout)
     else:
-        print("  (virsh not available or libvirtd not running)")
+        print(
+            "  error: libvirt is not available (start libvirtd or run 'make all')",
+            file=sys.stderr,
+        )
+        failed = True
 
     print("=== SSH Config ===")
     if SSH_CONFIG.exists():
-        content = SSH_CONFIG.read_text()
-        if "vm-managed-start" in content:
-            print("  Host vm entry: present")
+        try:
+            content = SSH_CONFIG.read_text()
+        except OSError as exc:
+            print(f"error: cannot read {SSH_CONFIG}: {exc}", file=sys.stderr)
+            failed = True
         else:
-            print("  Host vm entry: not found (run 'vm boot')")
+            if "vm-managed-start" in content:
+                print("  Host vm entry: present")
+            else:
+                print("  Host vm entry: not found (run 'vm boot')")
     else:
         print("  ~/.ssh/config: not found")
 
-    return EXIT_OK
+    return EXIT_FAIL if failed else EXIT_OK
 
 
 def cmd_sync(args: argparse.Namespace) -> int:
@@ -800,7 +939,13 @@ def cmd_sync(args: argparse.Namespace) -> int:
     clone = _paths().vm_clone_path
     repo = _paths().vm_repo_path
 
-    rc = cmd_boot(_namespace(cmd="boot", name=VM_NAME))
+    stop = require_consent(
+        args, f"Discard local changes in {clone} and reset to origin/{branch}?"
+    )
+    if stop is not None:
+        return stop
+
+    rc = cmd_boot(_namespace(cmd="boot"))
     if rc != 0:
         return _normalize_rc(rc)
 
@@ -824,7 +969,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
 
 
 def cmd_snapshot_create(args: argparse.Namespace) -> int:
-    """Create an external disk snapshot (checkpoint)."""
+    """Create an external disk snapshot."""
     name = _validate_name_arg(
         [args.name], reserved=frozenset({"staging-vm", "golden"}), noun="snapshot name"
     )
@@ -834,12 +979,11 @@ def cmd_snapshot_create(args: argparse.Namespace) -> int:
 
     # A snapshot name must not collide with an existing overlay/snapshot disk
     # file (the base overlay can be custom-named via 'vm boot NAME').
-    if (
-        sudo_run(
-            ["test", "-f", str(OVERLAY_DIR / f"{name}.qcow2")], check=False
-        ).returncode
-        == 0
-    ):
+    snapshot_path = OVERLAY_DIR / f"{name}.qcow2"
+    snapshot_exists = _exists(snapshot_path)
+    if snapshot_exists is None:
+        return EXIT_FAIL
+    if snapshot_exists:
         print(
             f"error: a disk file '{name}.qcow2' already exists (overlay or snapshot)",
             file=sys.stderr,
@@ -897,8 +1041,11 @@ def cmd_snapshot_delete(args: argparse.Namespace) -> int:
         return EXIT_FAIL
     assert result is not None
     if name not in result.stdout.split():
-        print(f"error: snapshot '{name}' not found", file=sys.stderr)
-        return EXIT_FAIL
+        print(
+            f"warning: snapshot '{name}' not found (already deleted?)",
+            file=sys.stderr,
+        )
+        return EXIT_OK
 
     # External snapshot deletion requires an inactive domain (libvirt merges
     # the leaf's data into its parent while the VM is off).
@@ -912,6 +1059,10 @@ def cmd_snapshot_delete(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return EXIT_FAIL
+
+    stop = require_consent(args, f"Delete snapshot '{name}'?")
+    if stop is not None:
+        return stop
 
     result = virsh("snapshot-delete", VM_NAME, name, check=False)
     if virsh_fail(result, f"failed to delete snapshot '{name}'"):
@@ -939,6 +1090,12 @@ def cmd_rollback(args: argparse.Namespace) -> int:
     # Native external-snapshot revert (libvirt >= 9.9.0): boots a fresh overlay
     # on the snapshot's point-in-time backing file, deletes the old delta, and
     # keeps the snapshot metadata — so the snapshot stays reusable.
+    stop = require_consent(
+        args, f"Roll back to snapshot '{name}' and discard the current overlay?"
+    )
+    if stop is not None:
+        return stop
+
     result = virsh("snapshot-revert", VM_NAME, name, "--running", check=False)
     if virsh_fail(result, f"rollback to snapshot '{name}' failed"):
         return EXIT_FAIL
@@ -957,37 +1114,35 @@ def _branch_arg(value: str) -> str:
     return value
 
 
-def _normalize_snapshot_argv(argv: list[str]) -> list[str]:
-    """`vm snapshot NAME` is the user form; argparse wants `snapshot create NAME`."""
-    if (
-        len(argv) >= 2
-        and argv[0] == "snapshot"
-        and argv[1] not in {"list", "delete", "create"}
-        and argv[1] not in {"-h", "--help"}
-    ):
-        return [argv[0], "create", *argv[1:]]
-    return argv
-
-
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="vm",
-        description="Disposable QEMU/KVM staging VM harness for linux_setup.",
+        description=(
+            "Disposable QEMU/KVM staging VM harness for linux_setup. "
+            "Commands that touch VM storage or libvirt escalate with sudo "
+            "internally; run them without sudo."
+        ),
         epilog="Example: vm boot staging-vm && ssh vm",
     )
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
 
-    p = sub.add_parser("build", help="build the golden base image (sudo)")
+    p = sub.add_parser("build", help="build the golden base image")
     p.add_argument(
         "--force",
         action="store_true",
-        help="rebuild even if golden exists (drops overlays)",
+        help="force the build script to rebuild from scratch",
+    )
+    p.add_argument(
+        "-y", "--yes", action="store_true", help="skip the destructive confirmation"
     )
     p.set_defaults(func=cmd_build)
 
     p = sub.add_parser("boot", help="boot overlay (resume if off, else create fresh)")
     p.add_argument(
-        "name", nargs="?", default=VM_NAME, help="overlay name (default: staging-vm)"
+        "name",
+        nargs="?",
+        default=None,
+        help="overlay name for a fresh boot (default: staging-vm)",
     )
     p.set_defaults(func=cmd_boot)
 
@@ -999,7 +1154,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.set_defaults(func=cmd_view)
 
-    p = sub.add_parser("shutdown", help="graceful ACPI power-off; keep overlay")
+    p = sub.add_parser(
+        "shutdown", help="gracefully power off the VM; keep the overlay chain"
+    )
     p.add_argument(
         "--force",
         action="store_true",
@@ -1018,13 +1175,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.set_defaults(func=cmd_status)
 
-    p = sub.add_parser("sync", help="reset the Path B clone to a branch tip")
+    p = sub.add_parser(
+        "sync",
+        help="reset the Path B clone to a branch tip (discards local edits)",
+    )
     p.add_argument(
         "--branch",
         required=True,
         metavar="BRANCH",
         type=_branch_arg,
         help="reset clone to origin/BRANCH",
+    )
+    p.add_argument(
+        "-y", "--yes", action="store_true", help="skip the destructive confirmation"
     )
     p.set_defaults(func=cmd_sync)
 
@@ -1034,19 +1197,27 @@ def build_parser() -> argparse.ArgumentParser:
     c = ssub.add_parser("create", help="create an external disk snapshot")
     c.add_argument("name", help="snapshot name")
     c.add_argument(
-        "--no-quiesce", action="store_true", help="skip guest filesystem quiesce"
+        "--no-quiesce",
+        action="store_true",
+        help="skip guest filesystem quiesce (default: quiesce enabled)",
     )
     c.set_defaults(func=cmd_snapshot_create)
 
-    listing = ssub.add_parser("list", help="list snapshots (restore points)")
+    listing = ssub.add_parser("list", help="list snapshots")
     listing.set_defaults(func=cmd_snapshot_list)
 
     d = ssub.add_parser("delete", help="delete a leaf snapshot (VM off required)")
     d.add_argument("name", help="snapshot name")
+    d.add_argument(
+        "-y", "--yes", action="store_true", help="skip the destructive confirmation"
+    )
     d.set_defaults(func=cmd_snapshot_delete)
 
     p = sub.add_parser("rollback", help="roll back to a snapshot (point-in-time)")
     p.add_argument("name", help="snapshot name")
+    p.add_argument(
+        "-y", "--yes", action="store_true", help="skip the destructive confirmation"
+    )
     p.set_defaults(func=cmd_rollback)
 
     return ap
@@ -1055,13 +1226,28 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     try:
         raw = list(sys.argv[1:] if argv is None else argv)
-        args = build_parser().parse_args(_normalize_snapshot_argv(raw))
+        args = build_parser().parse_args(raw)
         _paths()  # first config read; --help/usage already exited above
         func: Callable[[argparse.Namespace], int] = args.func
         return func(args)
     except KeyboardInterrupt:
         print("\ninterrupted", file=sys.stderr)
         return EXIT_SIGINT
+    except PrivilegeError:
+        print(
+            "error: sudo privilege required; run 'sudo -v' in a terminal, "
+            "then re-run the same command.",
+            file=sys.stderr,
+        )
+        return EXIT_FAIL
+    except subprocess.CalledProcessError as exc:
+        cmd = " ".join(str(part) for part in exc.cmd)
+        print(
+            f"error: command failed (exit {exc.returncode}): {cmd}\n"
+            "  Fix the cause above, then re-run the same command.",
+            file=sys.stderr,
+        )
+        return EXIT_FAIL
 
 
 if __name__ == "__main__":

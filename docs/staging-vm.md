@@ -8,7 +8,7 @@ system configs, Ark, networking — is exercised in the VM first. The harness
 ## Quick start
 
 ```sh
-vm build          # build the golden base image (one-time, sudo)
+vm build          # build the golden base image (one-time)
 vm boot           # boot the single overlay (fresh from golden, or resume)
 ssh vm            # log in (user: $USERNAME, password: $DISABLE_ROOT_PASSWORD from config.txt)
 vm view           # open the Sway desktop in a SPICE window
@@ -24,7 +24,7 @@ and `vm build` adds your user to the `libvirt` group (log out/in once).
 | Component | What it does |
 |---|---|
 | **Golden base** | Frozen trixie rootfs (`golden.qcow2`, read-only) built by `vm build` via `lib/65-vm.py`. The baseline every run starts from. |
-| **Overlay chain** | One linear chain: `golden.qcow2 → <base overlay> → <snapshot>.qcow2`. `vm boot [NAME]` creates the base overlay (default `staging-vm`); `vm snapshot NAME` checkpoints it; `vm rollback NAME` restores a checkpoint point-in-time (native libvirt revert — the snapshot stays reusable). |
+| **Overlay chain** | One linear chain: `golden.qcow2 → <base overlay> → <snapshot>.qcow2`. `vm boot [NAME]` creates the base overlay (default `staging-vm`); `vm snapshot create NAME` creates a snapshot; `vm rollback NAME` restores a snapshot point-in-time (native libvirt revert — the snapshot stays reusable). |
 | **virtiofs Path A** | Host repo mounted read-only at `/home/$USERNAME/linux_setup` — uncommitted host edits appear live in the VM. |
 | **git clone Path B** | VM's own clone at `/home/$USERNAME/linux_setup-git`, reset to a branch tip by `vm sync --branch X` — tests exactly what would merge. |
 | **SPICE view** | `vm view` opens the desktop via virt-viewer (single window per VM — SPICE is single-client). |
@@ -34,15 +34,15 @@ and `vm build` adds your user to the `libvirt` group (log out/in once).
 
 | Command | What it does |
 |---|---|
-| `vm build [--force]` | Build/rebuild the golden base (sudo). Rebuild drops the overlay chain only after the swap succeeds. |
+| `vm build [--force] [--yes]` | Build/rebuild the golden base. --force forces the build script to rebuild from scratch; --yes skips the confirmation. Rebuild drops the overlay chain only after the swap succeeds. |
 | `vm boot [NAME]` | Boot the single overlay — resume if shut off, else create fresh from golden (NAME defaults to `staging-vm`). |
 | `vm view [--force]` | Open the desktop window (auto-boots the VM). `--force` overrides the single-client refusal (the flag was renamed from `--yes`). |
 | `vm shutdown [--force]` | Graceful ACPI power-off, overlay preserved. |
-| `vm sync --branch X` | Reset the Path B clone to `origin/X` (auto-boots the VM). |
-| `vm snapshot NAME` (explicit form: `vm snapshot create NAME`) | Checkpoint the current state (filesystem-consistent via qemu-guest-agent). |
-| `vm snapshot list` | List available snapshots (restore points) + the current one. |
-| `vm snapshot delete NAME` | Delete a snapshot (leaf only; VM must be shut off). |
-| `vm rollback NAME` | Restore a snapshot point-in-time (revert; snapshot stays reusable). |
+| `vm sync --branch X [--yes]` | Reset the Path B clone to `origin/X` (auto-boots the VM; discards local edits). |
+| `vm snapshot create NAME` | Create a snapshot of the current state (filesystem-consistent via qemu-guest-agent). |
+| `vm snapshot list` | List available snapshots + the current one. |
+| `vm snapshot delete NAME [--yes]` | Delete a snapshot (leaf only; VM must be shut off). |
+| `vm rollback NAME [--yes]` | Restore a snapshot point-in-time (revert; snapshot stays reusable). |
 | `vm status` | Golden/overlay/snapshot/libvirt/ssh state. |
 | `vm destroy [--yes]` | Destroy the VM and delete the whole overlay chain. |
 
@@ -60,7 +60,7 @@ name.
 2. `vm boot` → `vm sync --branch staging/<feature>` (Path B) — or just use the
    live ro mount (Path A) for uncommitted iteration.
 3. `ssh vm` → `cd /home/$USERNAME/linux_setup && ./install.py` (manual provisioning).
-4. On success: `vm snapshot provisioned-<feature>` for a fast re-run.
+4. On success: `vm snapshot create provisioned-<feature>` for a fast re-run.
 
 ## What's skipped / not synced
 
@@ -74,17 +74,17 @@ name.
 
 ## Rollback
 
-`vm snapshot pre` before a risky change, then `vm rollback pre` to undo it.
+`vm snapshot create pre` before a risky change, then `vm rollback pre` to undo it.
 Rollback uses libvirt's native external-snapshot revert: the VM boots a fresh
 overlay on the snapshot's point-in-time state (the experiment's writes are
 discarded), and the snapshot **stays in the list** — you can roll back to it
 again, or `vm snapshot delete pre` once you're done with it (shut the VM off
-first). `vm snapshot list` shows what restore points exist. `vm destroy` wipes
+first). `vm snapshot list` shows what snapshots exist. `vm destroy` wipes
 everything back to the golden base.
 
 Snapshots are filesystem-consistent (`--quiesce` via qemu-guest-agent, which
 ships in the golden). If you're on an older golden without the agent, use
-`vm snapshot NAME --no-quiesce`.
+`vm snapshot create NAME --no-quiesce`.
 
 ## Pitfalls
 
