@@ -158,6 +158,20 @@
       "action": 1,
       "show_icon": true,
       "note": "DIALER role holder (android.app.role.DIALER); Transsion privileged product app at /product/priv-app/SmartCaller/SmartCaller.apk; sole dialer (no com.android.dialer); live-confirmed 2026-11-28."
+    },
+    {
+      "pkg": "com.whatsapp",
+      "name": "WhatsApp",
+      "kind": "whitelist",
+      "action": 1,
+      "show_icon": true
+    },
+    {
+      "pkg": "tn.mobipost",
+      "name": "D17",
+      "kind": "whitelist",
+      "action": 1,
+      "show_icon": true
     }
   ]
 }
