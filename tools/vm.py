@@ -975,7 +975,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Disposable QEMU/KVM staging VM harness for linux_setup.",
         epilog="Example: vm boot staging-vm && ssh vm",
     )
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
 
     p = sub.add_parser("build", help="build the golden base image (sudo)")
     p.add_argument(
@@ -1029,7 +1029,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_sync)
 
     snap = sub.add_parser("snapshot", help="create, list, or delete snapshots")
-    ssub = snap.add_subparsers(dest="snapshot_cmd", required=True)
+    ssub = snap.add_subparsers(dest="snapshot_cmd", required=True, metavar="ACTION")
 
     c = ssub.add_parser("create", help="create an external disk snapshot")
     c.add_argument("name", help="snapshot name")
