@@ -7,7 +7,7 @@ description: Load before creating, changing, or auditing a command-line tool's i
 
 ## Build
 
-- Write the `--help` text first: subcommands, every flag, one example. Hard to write ⇒ wrong grammar.
+- Write the `--help` text first: subcommands, every flag, one runnable example. Hard to write ⇒ wrong grammar.
 - ≥2 actions on one noun ⇒ subcommands. Otherwise flags. One grammar only, kebab-case.
 - Defaults cover the common path; no required flag for it.
 - Mutating verbs are explicit (`apply`, `destroy`); default is read-only, or `--dry-run` that runs the real path.
@@ -38,7 +38,7 @@ Universal at every tier:
 - No prompt when stdin is not a TTY or when `--json`; exit 2 and print the exact re-run line.
 - stdout = data only; stderr = logs, progress, prompts, errors. `--json` ⇒ one document on stdout.
 - 0 ok · 1 operational failure · 2 usage · 130 SIGINT. Never 0 after an error.
-- Every flag has a long form; `-h`/`--help` exit 0.
+- Every flag has a long form; `-h`/`--help`/`--version` are parse-only: exit 0 unprivileged, even for a root-only tool.
 - No usage block in the module docstring — cite `--help`.
 
 Tiered rules: `references/conventions.md` · language mechanics: `references/mechanics.md`.
