@@ -9,12 +9,12 @@ outside the tool's tier is not a finding.
 
 | Check | Tier | Expected |
 | --- | --- | --- |
-| `-h`, `--help`; each subcommand `-h` | I S P | exit 0, usage on stdout; one-line `help=` in parent |
+| `-h`, `--help`; each subcommand `-h` | I S P | exit 0, usage on stdout; one-line `help=` in parent, same string as `description=` when both are set; imperative, lowercase, no period |
 | unknown flag or subcommand (run) | I S P | exit 2, usage on stderr |
 | `--version` | S P | string, exit 0. `I`: optional, and only if derived (`git describe`) — never hand-maintained |
-| help length | I S P | one screen, one example |
-| every flag has a long form; `-f`, `--flag`, `--flag=value`, `--` | I S P | yes |
-| subcommand naming; hidden commands | I S P | one scheme, kebab-case; none hidden |
+| help length | I S P | one screen, one runnable example |
+| every flag has a long form; `-f`, `--flag`, `--flag=value`, `--` | I S P | yes; a flag with a default states it as `(default: X)`, with units |
+| subcommand naming; hidden commands | I S P | one scheme, kebab-case; none hidden; one noun per concept across help, errors, docs |
 | required args | I S P | visible in help; none on the common path |
 | config precedence | S P | flags > env > project > user > defaults, documented. `I`: flags + one env var |
 | rename or repurpose a flag | P | alias + deprecation, never two meanings. `I`: rename, grep the callers |
@@ -39,6 +39,17 @@ outside the tool's tier is not a finding.
 | state paths | I S P | `$XDG_STATE_HOME` honoured when set |
 | completion, man page, feedback URL, license | P | present |
 | telemetry | P | consent required |
+
+## Privilege
+
+| Check | Tier | Expected |
+| --- | --- | --- |
+| `--help`/`--version` on a root-only tool (run) | I S P | exit 0, stdout; the privilege check runs after parsing, in the handler |
+| declares elevation | I S P | `(sudo)` in the subcommand's one-line help, or one top-level line when it applies to all but a named exception; never in the synopsis; examples show what the user types (no `sudo` prefix if the tool escalates itself) |
+| missing privilege (run) | I S P | exit 1, stderr, exact re-run line with `sudo`; not 2 |
+| password / no tty (self-escalating) | I S P | the tool never reads it: plain `sudo` (tty) or `sudo -n` (fails fast, prints the re-run line); never `-S`, argv, or env |
+| root-written artifacts | I S P | `chown SUDO_UID:SUDO_GID`; resolve user paths before escalating |
+| escalation choice | S P | group, capability, or polkit before root; document which |
 
 ## Severity by tier
 
