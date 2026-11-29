@@ -36,15 +36,15 @@ and `vm build` adds your user to the `libvirt` group (log out/in once).
 |---|---|
 | `vm build [--force]` | Build/rebuild the golden base (sudo). Rebuild drops the overlay chain only after the swap succeeds. |
 | `vm boot [NAME]` | Boot the single overlay — resume if shut off, else create fresh from golden (NAME defaults to `staging-vm`). |
-| `vm view` | Open the desktop window (auto-boots the VM). |
+| `vm view [--force]` | Open the desktop window (auto-boots the VM). `--force` overrides the single-client refusal (the flag was renamed from `--yes`). |
 | `vm shutdown [--force]` | Graceful ACPI power-off, overlay preserved. |
 | `vm sync --branch X` | Reset the Path B clone to `origin/X` (auto-boots the VM). |
-| `vm snapshot NAME` | Checkpoint the current state (filesystem-consistent via qemu-guest-agent). |
+| `vm snapshot NAME` (explicit form: `vm snapshot create NAME`) | Checkpoint the current state (filesystem-consistent via qemu-guest-agent). |
 | `vm snapshot list` | List available snapshots (restore points) + the current one. |
 | `vm snapshot delete NAME` | Delete a snapshot (leaf only; VM must be shut off). |
 | `vm rollback NAME` | Restore a snapshot point-in-time (revert; snapshot stays reusable). |
 | `vm status` | Golden/overlay/snapshot/libvirt/ssh state. |
-| `vm destroy` | Destroy the VM and delete the whole overlay chain. |
+| `vm destroy [--yes]` | Destroy the VM and delete the whole overlay chain. |
 
 **Single overlay.** The harness runs exactly one overlay at a time — a single
 linear chain (`golden → base → snapshots`) behind one domain. `vm boot` is
