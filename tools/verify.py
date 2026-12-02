@@ -17,6 +17,7 @@ Exit codes:
 
 Stdlib only. Deployed to ~/.local/bin/verify via `make tools`.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -104,6 +105,8 @@ MODPARAMS = (
     (Path("/sys/module/iwlwifi/parameters/power_save"), "N"),
     (Path("/sys/module/btusb/parameters/enable_autosuspend"), "N"),
 )
+IWL_PCI = Path("/sys/bus/pci/devices/0000:00:14.3")
+IWL_GUARD_STATUS = Path("/run/iwlwifi-guard/status")
 
 
 def check_latch() -> Result:
@@ -122,13 +125,18 @@ def check_latch() -> Result:
 
 def check_net() -> Result:
     """DNS + TCP 443 reachability (post-reboot; ark DNS/nft can break it)."""
-    if shutil.which("getent") and run(["getent", "hosts", "deb.debian.org"], timeout=10).returncode != 0:
+    if (
+        shutil.which("getent")
+        and run(["getent", "hosts", "deb.debian.org"], timeout=10).returncode != 0
+    ):
         return Result(FAIL, "Net: DNS resolution failed — fix: check network / ark DNS")
     try:
         with socket.create_connection(("deb.debian.org", 443), timeout=5):
             pass
     except OSError:
-        return Result(FAIL, "Net: TCP 443 to deb.debian.org failed — fix: check connectivity")
+        return Result(
+            FAIL, "Net: TCP 443 to deb.debian.org failed — fix: check connectivity"
+        )
     return Result(OK, "Net: DNS + TCP443 reachable")
 
 
@@ -138,13 +146,26 @@ def check_wifi() -> Result:
     if not nmcli:
         return Result(SKIP, "Wifi: nmcli absent — cannot probe")
     devices = run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device"], timeout=10)
-    wifi = [ln.split(":") for ln in devices.stdout.splitlines() if ln.count(":") >= 2 and ln.split(":")[1] == "wifi"]
+    wifi = [
+        ln.split(":")
+        for ln in devices.stdout.splitlines()
+        if ln.count(":") >= 2 and ln.split(":")[1] == "wifi"
+    ]
     if not wifi:
+        if IWL_PCI.exists():
+            return Result(
+                FAIL,
+                "Wifi: CNVi present but no netdev — iwlwifi probe failed "
+                "(see /run/iwlwifi-guard/status)",
+            )
         return Result(SKIP, "Wifi: no wireless device present")
     if any(parts[2] == "connected" for parts in wifi):
         return Result(OK, "Wifi: connected under NetworkManager")
     states = ", ".join(sorted({parts[2] for parts in wifi}))
-    return Result(FAIL, f"Wifi: not connected under NM (state: {states}) — fix: nmcli connection up")
+    return Result(
+        FAIL,
+        f"Wifi: not connected under NM (state: {states}) — fix: nmcli connection up",
+    )
 
 
 def check_nvidia() -> Result:
@@ -161,9 +182,13 @@ def check_nvidia() -> Result:
             return Result(SKIP, "Nvidia: no NVIDIA GPU present")
     smi = shutil.which("nvidia-smi")
     if not smi:
-        return Result(FAIL, "Nvidia: nvidia-smi missing — fix: reboot, then ./install.py")
+        return Result(
+            FAIL, "Nvidia: nvidia-smi missing — fix: reboot, then ./install.py"
+        )
     if run(["nvidia-smi", "-q"], timeout=10).returncode != 0:
-        return Result(FAIL, "Nvidia: nvidia-smi failed (driver not bound) — fix: reboot")
+        return Result(
+            FAIL, "Nvidia: nvidia-smi failed (driver not bound) — fix: reboot"
+        )
     lsmod = shutil.which("lsmod")
     if lsmod and "nvidia" not in run(["lsmod"], timeout=10).stdout:
         return Result(FAIL, "Nvidia: nvidia module not loaded — fix: reboot")
@@ -182,17 +207,29 @@ def check_ark() -> Result:
         return Result(SKIP, "Ark: ark CLI absent")
     sudo = shutil.which("sudo")
     if not sudo:
-        return Result(WARN, "Ark: cannot run strong check (no sudo) — run: sudo ark status")
+        return Result(
+            WARN, "Ark: cannot run strong check (no sudo) — run: sudo ark status"
+        )
     try:
         probe = run([sudo, "-n", ark, "status", "--json"], timeout=15)
     except (OSError, subprocess.SubprocessError) as exc:
-        return Result(FAIL, "Ark: status probe error — fix: sudo ark status", sanitize(str(exc)))
+        return Result(
+            FAIL, "Ark: status probe error — fix: sudo ark status", sanitize(str(exc))
+        )
     if not probe.stdout.strip():
-        return Result(WARN, "Ark: could not run strong check (passwordless sudo unavailable) — run: sudo ark status", sanitize(probe.stderr))
+        return Result(
+            WARN,
+            "Ark: could not run strong check (passwordless sudo unavailable) — run: sudo ark status",
+            sanitize(probe.stderr),
+        )
     try:
         data = json.loads(probe.stdout)
     except json.JSONDecodeError:
-        return Result(FAIL, "Ark: status --json unparseable — fix: sudo ark status", sanitize(probe.stdout[:200]))
+        return Result(
+            FAIL,
+            "Ark: status --json unparseable — fix: sudo ark status",
+            sanitize(probe.stdout[:200]),
+        )
     summary = data.get("summary", {})
     fails = summary.get("fail", 0)
     if fails or data.get("ok") is False:
@@ -225,7 +262,9 @@ def check_units() -> Result:
         return Result(SKIP, "Units: systemctl absent — cannot probe")
     failed: list[str] = []
     for scope, label in (([], ""), (["--user"], " (user)")):
-        probe = run([systemctl, *scope, "--failed", "--no-legend", "--plain"], timeout=10)
+        probe = run(
+            [systemctl, *scope, "--failed", "--no-legend", "--plain"], timeout=10
+        )
         if probe.returncode != 0 and not probe.stdout.strip():
             continue
         for line in probe.stdout.splitlines():
@@ -242,17 +281,30 @@ def check_security() -> Result:
     systemctl = shutil.which("systemctl")
     if not systemctl:
         return Result(SKIP, "Security: systemctl absent — cannot probe")
-    inactive = [u for u in ("auditd", "fail2ban") if run([systemctl, "is-active", u], timeout=10).stdout.strip() != "active"]
+    inactive = [
+        u
+        for u in ("auditd", "fail2ban")
+        if run([systemctl, "is-active", u], timeout=10).stdout.strip() != "active"
+    ]
     if inactive:
-        return Result(FAIL, "Security: inactive " + ", ".join(inactive) + " — fix: sudo systemctl start " + " ".join(inactive))
+        return Result(
+            FAIL,
+            "Security: inactive "
+            + ", ".join(inactive)
+            + " — fix: sudo systemctl start "
+            + " ".join(inactive),
+        )
     auditctl = shutil.which("auditctl")
     sudo = shutil.which("sudo")
     if auditctl and sudo:
         probe = run([sudo, "-n", auditctl, "-l"], timeout=10)
         if probe.returncode != 0:
-            return Result(WARN, "Security: auditd+fail2ban active; audit rules unverified (need passwordless sudo)", "run: sudo auditctl -l")
+            return Result(
+                WARN,
+                "Security: auditd+fail2ban active; audit rules unverified (need passwordless sudo)",
+                "run: sudo auditctl -l",
+            )
     return Result(OK, "Security: auditd + fail2ban active")
-
 
 
 def check_hardware() -> Result:
@@ -261,7 +313,12 @@ def check_hardware() -> Result:
         return Result(SKIP, "Hardware: in VM — not applicable")
     missing = [p.name for p in (UDEV_UINPUT, UDEV_NOCLAMP) if not p.is_file()]
     if missing:
-        return Result(FAIL, "Hardware: udev rule(s) missing: " + ", ".join(missing) + " — fix: ./install.py (30-hardware)")
+        return Result(
+            FAIL,
+            "Hardware: udev rule(s) missing: "
+            + ", ".join(missing)
+            + " — fix: ./install.py (30-hardware)",
+        )
     bad = []
     for path, want in MODPARAMS:
         if not path.is_file():
@@ -273,7 +330,27 @@ def check_hardware() -> Result:
         if val != want:
             bad.append(f"{path.parent.parent.name}.{path.name}={val}")
     if bad:
-        return Result(FAIL, "Hardware: module param(s) not applied: " + ", ".join(bad) + " — fix: reboot")
+        return Result(
+            FAIL,
+            "Hardware: module param(s) not applied: "
+            + ", ".join(bad)
+            + " — fix: reboot",
+        )
+    # CNVi present means the guard unit should have written a verdict this
+    # boot. No file = the unit was stopped or never ran; a stopped unit must
+    # not report clean.
+    if IWL_PCI.exists():
+        text = ""
+        if IWL_GUARD_STATUS.is_file():
+            text = IWL_GUARD_STATUS.read_text(errors="replace").strip()
+        if not text:
+            return Result(
+                WARN,
+                "Hardware: iwlwifi guard wrote no verdict — "
+                "fix: sudo systemctl start iwlwifi-probe-guard",
+            )
+        if not text.startswith("healthy"):
+            return Result(WARN, f"Hardware: iwlwifi guard reported {text}")
     return Result(OK, "Hardware: udev rules + module params applied")
 
 
@@ -309,8 +386,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("--only", metavar="a,b", help="run only these checks")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
-    parser.add_argument("--quiet", action="store_true", help="no output; exit code only")
-    parser.add_argument("--verbose", action="store_true", help="show probe detail and scope")
+    parser.add_argument(
+        "--quiet", action="store_true", help="no output; exit code only"
+    )
+    parser.add_argument(
+        "--verbose", action="store_true", help="show probe detail and scope"
+    )
     parser.add_argument("--plain", action="store_true", help="disable color")
     return parser.parse_args(argv[1:])
 
@@ -351,7 +432,9 @@ def main(argv: list[str]) -> int:
         try:
             res = fn()
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
-            res = Result(FAIL, f"{name.capitalize()}: probe error — {sanitize(str(exc))}")
+            res = Result(
+                FAIL, f"{name.capitalize()}: probe error — {sanitize(str(exc))}"
+            )
         results.append((name, res))
 
     passed = sum(1 for _, r in results if r.status == OK)
@@ -370,7 +453,12 @@ def main(argv: list[str]) -> int:
                 }
                 for name, r in results
             ],
-            "summary": {"pass": passed, "fail": failed, "skip": skipped, "warn": warned},
+            "summary": {
+                "pass": passed,
+                "fail": failed,
+                "skip": skipped,
+                "warn": warned,
+            },
             "ok": failed == 0,
         }
         print(json.dumps(payload, indent=2))
@@ -379,7 +467,9 @@ def main(argv: list[str]) -> int:
             print(f"verify: {len(selected)} check(s): {', '.join(selected)}")
         for _, res in results:
             print(format_line(res))
-        print(f"Summary: {passed} passed, {failed} failed, {skipped} skipped, {warned} warned")
+        print(
+            f"Summary: {passed} passed, {failed} failed, {skipped} skipped, {warned} warned"
+        )
 
     return 1 if failed else 0
 

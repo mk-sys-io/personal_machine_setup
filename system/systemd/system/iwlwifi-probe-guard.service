@@ -1,0 +1,18 @@
+[Unit]
+Description=iwlwifi probe -110 guard (detect, reprobe, log)
+# The CNVi function can come up stuck after a dirty power transition: the
+# driver's probe times out (-110) before firmware load and no netdev appears.
+# This unit detects that state, attempts the documented userspace recovery,
+# and always exits 0. See docs/recovery/iwlwifi-probe-110.md.
+ConditionPathExists=/sys/bus/pci/devices/0000:00:14.3
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=iwlwifi-guard
+RuntimeDirectoryMode=0755
+ExecStart=/usr/local/sbin/iwlwifi-probe-guard
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target

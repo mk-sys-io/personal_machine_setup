@@ -164,6 +164,35 @@ setup_btusb_nosleep() {
 }
 
 # ---------------------------------------------------------------------------
+# 5. WiFi probe guard — recover iwlwifi probe -110 without a reboot
+# ---------------------------------------------------------------------------
+# The CNVi function can come up stuck after a dirty power transition: the
+# driver's probe times out before firmware load and no netdev appears. The
+# unit detects that state once per boot, attempts reprobe, and preserves the
+# unfiltered dmesg. See docs/recovery/iwlwifi-probe-110.md.
+
+setup_wifi_probe_guard() {
+    log_step "WiFi probe guard"
+
+    local src="$REPO_ROOT/system/systemd/system"
+    sudo install -m 755 "$src/iwlwifi-probe-guard.sh" \
+        /usr/local/sbin/iwlwifi-probe-guard
+    sudo install -m 644 "$src/iwlwifi-probe-guard.service" \
+        /etc/systemd/system/iwlwifi-probe-guard.service
+    sudo systemctl daemon-reload
+    # Migration: earlier revisions wrote the verdict loose in /run; the guard
+    # now owns /run/iwlwifi-guard/ via RuntimeDirectory=. Stale file would
+    # mislead the runbook until the next boot clears it.
+    sudo rm -f /run/iwlwifi-guard.status
+    if ! sudo systemctl enable iwlwifi-probe-guard.service >/dev/null 2>&1; then
+        log_warn "Could not enable iwlwifi-probe-guard.service"
+        return 0
+    fi
+
+    log_ok "WiFi probe guard: deployed and enabled"
+}
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -173,6 +202,7 @@ setup_backlight
 setup_backlight_noclamp
 setup_wifi_power
 setup_btusb_nosleep
+setup_wifi_probe_guard
 
 log_step "Hardware complete"
 exit 0
