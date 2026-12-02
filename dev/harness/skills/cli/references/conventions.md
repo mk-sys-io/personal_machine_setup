@@ -34,7 +34,7 @@ outside the tool's tier is not a finding.
 | error shape, prefix, concrete paths | I S P | what failed, why, how to fix; `error:`/`warning:` |
 | stack traces | S P | only behind `--debug` |
 | mutating verb; destructive confirmation; `--dry-run` | I S P | explicit name; confirm or `--yes`, refuse without TTY; real code path, zero writes |
-| rerun | I S P | second run is a no-op, not an error |
+| rerun / concurrent run | I S P | sequential second run is a no-op, not an error; a concurrent run of a mutator exits 1 naming the holder; read-only subcommands never block |
 | secrets | I S P | never in argv; see `docs/secrets.md` |
 | state paths | I S P | `$XDG_STATE_HOME` honoured when set |
 | completion, man page, feedback URL, license | P | present |
