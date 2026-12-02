@@ -148,7 +148,7 @@
     },
     "explore": {
       "mode": "subagent",
-      "model": "opencode/hy4-flash-free#high",
+      "model": "opencode/nemotron-3.5-super-vl-free#xhigh",
       "permissions": [
         { "action": "external_directory", "resource": "*", "effect": "allow" },
         { "action": "external_directory", "resource": "/tmp", "effect": "deny" },
@@ -161,7 +161,7 @@
     },
     "general": {
       "mode": "subagent",
-      "model": "opencode/hy4-flash-free#high",
+      "model": "opencode/nemotron-3.5-super-vl-free#xhigh",
       "permissions": [
         { "action": "external_directory", "resource": "*", "effect": "allow" },
         { "action": "external_directory", "resource": "/tmp", "effect": "deny" },
@@ -238,22 +238,56 @@
         "baseURL": "https://api.nano-gpt.com/api/v1"
       },
       "models": {
-        "deepseek/deepseek-v4.1-flash-1017": {
-          "name": "DeepSeek V4.1 Flash 1017",
+        "deepseek/deepseek-v4.1-flash-1017:thinking": {
+          "name": "DeepSeek V4.1 Flash 1017 Thinking",
           "limit": {
             "context": 1048576,
             "input": 1048576,
-            "output": 131072
+            "output": 393216
           },
           "cost": {
             "input": 0.06195,
             "output": 0.546,
             "cache_read": 0.00525
           },
+          "settings": {
+            "reasoningEffort": "high"
+          },
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image"],
+            "output": ["text"],
+            "reasoning": {
+              "supported": true,
+              "toggle": false,
+              "effort": ["low", "high", "max"]
+            }
+          },
+          "variants": [
+            {
+              "id": "low",
+              "settings": {
+                "reasoningEffort": "low"
+              }
+            },
+            {
+              "id": "high",
+              "settings": {
+                "reasoningEffort": "high"
+              }
+            },
+            {
+              "id": "max",
+              "settings": {
+                "reasoningEffort": "max"
+              }
+            }
+          ],
           "body": {
             "provider": {
               "only": ["morph"],
-              "allow_fallbacks": false
+              "allow_fallbacks": false,
+              "quantizations": ["fp8"]
             }
           }
         }
