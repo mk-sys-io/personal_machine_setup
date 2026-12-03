@@ -2,9 +2,11 @@
 """MDM server scaffold + prerequisites for Headwind MDM v7.
 
 Stages the pinned installer bundle, provisions PostgreSQL role/database,
-verifies the storage directory, and hardens ROOT.xml. The web-panel
-install itself is a documented manual step (interactive installer with a
-destructive re-run branch); the module prints the answer sheet.
+verifies the storage directory, and hardens ROOT.xml. The database password
+is sourced from ROOT.xml (D12); the root-only staging file covers first
+generation, before the manual installer writes ROOT.xml. The web-panel
+install itself remains a documented manual step; the module prints the
+answer sheet.
 
 Run standalone: python3 lib/63-mdm-server.py
 Wired into install.py as 63-mdm-server
@@ -29,6 +31,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -80,6 +83,13 @@ STORAGE = (
     TOMCAT_BASE / "work"
 )  # Headwind default; symlink → /var/cache/tomcat10, package-owned
 ROOT_XML = Path("/etc/tomcat10/Catalina/localhost/ROOT.xml")
+# Stale copies the installer leaves behind: ROOT.xml~ is the 0644 copy
+# hmdm_install.sh makes at install time, .bak-domainswap is a 0640 copy from
+# the domain swap. Both can hold a stale-but-valid database password (D20).
+ROOT_XML_STALE = (Path(f"{ROOT_XML}~"), Path(f"{ROOT_XML}.bak-domainswap"))
+# First-generation password, root-only (D12). The manual installer consumes
+# it; it is deleted once ROOT.xml answers.
+DB_STAGING = Path("/etc/mdm/db-password.staging")
 REQUIRED_PKGS = ("tomcat10", "postgresql", "aapt")
 PG_PORT_CONF = "10-mdm-port.conf"
 PASS_SALT = "5YdSYHyg2U"
@@ -176,21 +186,143 @@ def load_domain() -> str:
     return d
 
 
-# ── secrets file ─────────────────────────────────────────────────────────────
-def ensure_secrets() -> dict[str, str]:
-    if SECRETS.is_file():
-        vals = {}
-        for line in SECRETS.read_text().splitlines():
-            if "=" in line:
-                k, _, v = line.partition("=")
-                vals[k.strip()] = v.strip()
-        if "MDM_DB_PASSWORD" in vals:
-            return vals
+# ── secrets file + database password (D12) ───────────────────────────────────
+def ensure_secrets_file() -> None:
+    """Create ~/.config/mdm/secrets.env (0600) if absent.
+
+    D12 removed the only key this module wrote, but lib/66 and lib/64 still
+    require the file to exist, so step 63 stays its creator. This never
+    writes MDM_DB_PASSWORD.
+    """
     SECRETS.parent.mkdir(parents=True, exist_ok=True)
-    pw = secrets.token_urlsafe(24)
-    SECRETS.write_text(f"MDM_DB_PASSWORD={pw}\n")
+    if not SECRETS.is_file():
+        SECRETS.touch(mode=0o600)
     SECRETS.chmod(0o600)
-    return {"MDM_DB_PASSWORD": pw}
+
+
+def root_xml_password(text: str) -> str | None:
+    """The JDBC password carried by ROOT.xml, or None.
+
+    The live file uses an element with `name="JDBC.password"` and a `value`
+    attribute; one parser is shared with converged() so they cannot drift.
+    """
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return None
+    for el in root.iter():
+        if el.get("name") == "JDBC.password":
+            value = (el.get("value") or "").strip()
+            return value or None
+    return None
+
+
+def write_db_staging(pw: str) -> None:
+    """Write the first-generation password 0600 root:root under /etc/mdm."""
+    rc, out = _run_priv(
+        "install",
+        "-d",
+        "-m",
+        "0750",
+        "-o",
+        "root",
+        "-g",
+        "root",
+        str(DB_STAGING.parent),
+    )
+    if rc != 0:
+        raise RuntimeError(f"cannot create {DB_STAGING.parent}: {out.strip()}")
+    with tempfile.NamedTemporaryFile("w", delete=False) as tf:
+        tf.write(pw + "\n")
+        tmp = Path(tf.name)
+    try:
+        rc, out = _run_priv(
+            "install",
+            "-D",
+            "-m",
+            "0600",
+            "-o",
+            "root",
+            "-g",
+            "root",
+            str(tmp),
+            str(DB_STAGING),
+        )
+        if rc != 0:
+            raise RuntimeError(f"cannot write {DB_STAGING}: {out.strip()}")
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def remove_db_staging() -> bool:
+    """Delete the first-generation copy once ROOT.xml is authoritative."""
+    if _run_priv("test", "-e", str(DB_STAGING))[0] != 0:
+        return False
+    rc, out = _run_priv("rm", "-f", str(DB_STAGING))
+    if rc != 0:
+        raise RuntimeError(f"cannot remove {DB_STAGING}: {out.strip()}")
+    return True
+
+
+def strip_db_password() -> bool:
+    """Remove MDM_DB_PASSWORD from secrets.env, preserving every other line."""
+    if not SECRETS.is_file():
+        return False
+    lines = SECRETS.read_text().splitlines()
+    kept = [ln for ln in lines if not ln.startswith("MDM_DB_PASSWORD=")]
+    if len(kept) == len(lines):
+        return False
+    SECRETS.write_text("\n".join(kept) + ("\n" if kept else ""))
+    SECRETS.chmod(0o600)
+    return True
+
+
+def db_password(*, generate: bool = True) -> str:
+    """Password for the `hmdm` role: ROOT.xml, then staging, then generate.
+
+    ROOT.xml (640 root:tomcat) is the single persistent store (D12). A
+    present-but-unreadable file is a hard error — never fall through to a
+    stale source. A missing ROOT.xml is a fresh install: the root-only
+    staging file is what the manual installer consumes, and it is deleted
+    once ROOT.xml answers.
+    """
+    if _run_priv("test", "-e", str(ROOT_XML))[0] == 0:
+        rc, out = _run_priv("cat", str(ROOT_XML))
+        if rc != 0:
+            raise RuntimeError(
+                f"cannot read {ROOT_XML}: {out.strip() or 'sudo unavailable'}"
+            )
+        pw = root_xml_password(out)
+        if not pw:
+            raise RuntimeError(
+                f'{ROOT_XML} has no element with name="JDBC.password" and a '
+                "value — refusing to guess the database password"
+            )
+        return pw
+
+    if _run_priv("test", "-e", str(DB_STAGING))[0] == 0:
+        rc, out = _run_priv("cat", str(DB_STAGING))
+        if rc != 0:
+            raise RuntimeError(f"cannot read {DB_STAGING}: {out.strip()}")
+        pw = out.strip()
+        if not pw:
+            raise RuntimeError(f"{DB_STAGING} is empty")
+        return pw
+
+    if not generate:
+        raise RuntimeError(
+            f"no {ROOT_XML} and no {DB_STAGING} — a verify run cannot "
+            "generate the database password"
+        )
+
+    pw = secrets.token_urlsafe(24)
+    write_db_staging(pw)
+    log_step(f"generated the database password into {DB_STAGING} (root only)")
+    log(
+        f"  Use it at the installer's 'PostgreSQL password' prompt: "
+        f"sudo cat {DB_STAGING}"
+    )
+    return pw
 
 
 # ── apt prerequisites verification ───────────────────────────────────────────
@@ -454,9 +586,21 @@ def ensure_bundle() -> bool:
 
 # ── harden ROOT.xml ──────────────────────────────────────────────────────────
 def harden_root_xml() -> bool:
+    changed = False
+    # Stale copies are removed independently of the 640 check: an already
+    # hardened ROOT.xml must not keep a stale-but-valid password next door.
+    for stale in ROOT_XML_STALE:
+        if _run_priv("test", "-e", str(stale))[0] != 0:
+            continue
+        rc, out = _run_priv("rm", "-f", str(stale))
+        if rc != 0:
+            raise RuntimeError(f"cannot remove {stale}: {out.strip()}")
+        log_step(f"removing stale {stale.name}")
+        changed = True
+
     rc, out = _run_priv("stat", "-c", "%a %U:%G", str(ROOT_XML))
     if rc == 0 and out.strip() == "640 root:tomcat":
-        return False
+        return changed
     log_step("hardening ROOT.xml to 640 root:tomcat")
     _run_priv("chown", "root:tomcat", str(ROOT_XML))
     _run_priv("chmod", "640", str(ROOT_XML))
@@ -484,14 +628,15 @@ def converged(port: int, db_pw: str, domain: str) -> tuple[bool, list[str]]:
     else:
         msgs.append(f"ROOT.xml points at {want_url}")
 
-    # 2. JDBC.password matches the generated secret
+    # 2. ROOT.xml carries the JDBC password. Comparing it to a value derived
+    #    from the same file would prove nothing; the psql checks below are
+    #    what prove the password authenticates.
     if ok:
-        m = re.search(r'JDBC\.password["\s]*value="([^"]*)"', out)
-        if not m or m.group(1) != db_pw:
-            msgs.append("JDBC.password mismatch")
+        if root_xml_password(out) is None:
+            msgs.append('ROOT.xml has no name="JDBC.password" value')
             ok = False
         else:
-            msgs.append("JDBC.password matches generated")
+            msgs.append("ROOT.xml carries JDBC.password")
 
     # 3. base.url contains the domain
     if ok:
@@ -591,7 +736,8 @@ def print_answer_sheet(domain: str, port: int) -> None:
         ("PostgreSQL user [hmdm]:", "<Enter>"),
         (
             "PostgreSQL password:",
-            "value of MDM_DB_PASSWORD in ~/.config/mdm/secrets.env",
+            f"sudo cat {DB_STAGING}   (fresh install; otherwise the "
+            "JDBC.password value in ROOT.xml)",
         ),
         (
             "Headwind MDM storage directory [/var/lib/tomcat10/work]:",
@@ -643,7 +789,6 @@ def main(argv: list[str]) -> int:
 
     try:
         domain = load_domain()
-        db_pw = ensure_secrets()["MDM_DB_PASSWORD"]
         desired = load_pg_port()
 
         if "--answers" in argv[1:]:
@@ -658,6 +803,7 @@ def main(argv: list[str]) -> int:
                 )
                 _result("FAIL", False, "sudo unavailable for --verify")
                 return 1
+            db_pw = db_password(generate=False)
             live = _server_port()
             msgs = [f"declared PG_NATIVE_PORT={desired}", f"cluster reports {live}"]
             ok = live == desired
@@ -668,6 +814,8 @@ def main(argv: list[str]) -> int:
                 log(f"  {m}")
             return 0 if ok else 3
 
+        ensure_secrets_file()
+        db_pw = db_password()
         verify_prereqs()
 
         port = ensure_cluster_port(desired)
@@ -683,6 +831,14 @@ def main(argv: list[str]) -> int:
         for m in msgs:
             log(f"  {m}")
         if ok:
+            if strip_db_password():
+                log_ok("removed MDM_DB_PASSWORD from secrets.env (D12)")
+                changed = True
+            else:
+                log_ok("secrets.env has no MDM_DB_PASSWORD")
+            if remove_db_staging():
+                log_ok(f"removed first-generation {DB_STAGING}")
+                changed = True
             changed |= harden_root_xml()
             _result("OK", changed, "mdm-server converged")
             return 0
