@@ -11,18 +11,21 @@ from ark import ARK_DATA_DIR, LOG_COMMANDS
 from ark.abort import run as cmd_abort_run
 from ark.disable import cmd_disable
 from ark.enable import cmd_enable
+from ark.lock import MutationLocked, held
 from ark.logs import cmd_logs
 from ark.status import cmd_status
 
+MUTATORS = frozenset({"enable", "disable", "abort"})
+
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Ark — network-mode and credential CLI")
+    parser = argparse.ArgumentParser(
+        description="Ark — network-mode and credential CLI"
+    )
     subs = parser.add_subparsers(dest="command")
     subs.add_parser("enable", help="Enable focused mode")
     subs.add_parser("disable", help="Disable focused mode")
-    subs.add_parser(
-        "abort", help="Roll back an incomplete enable (snapshot restore)"
-    )
+    subs.add_parser("abort", help="Roll back an incomplete enable (snapshot restore)")
     logs_parser = subs.add_parser("logs", help="Show command logs")
     logs_parser.add_argument(
         "log_cmd",
@@ -31,15 +34,20 @@ def main() -> None:
         help="Command whose latest run to print (default: list all)",
     )
     status_parser = subs.add_parser(
-        "status", help="Live system status report (mode, sudo, network, namespace, timelock)"
+        "status",
+        help="Live system status report (mode, sudo, network, namespace, timelock)",
     )
     status_parser.add_argument(
-        "-v", "--verbose", action="store_true",
+        "-v",
+        "--verbose",
+        action="store_true",
         help="Per-check detail (rule counts, realpaths, raw metadata)",
     )
     status_flags = status_parser.add_mutually_exclusive_group()
     status_flags.add_argument("--plain", action="store_true", help="No ANSI color")
-    status_flags.add_argument("--json", action="store_true", help="Structured JSON output")
+    status_flags.add_argument(
+        "--json", action="store_true", help="Structured JSON output"
+    )
 
     args = parser.parse_args()
     if not args.command:
@@ -52,6 +60,17 @@ def main() -> None:
     if args.command not in ("logs", "status") and not sys.stdin.isatty():
         sys.exit("Error: ark requires an interactive terminal")
 
+    try:
+        if args.command in MUTATORS:
+            with held(args.command):
+                _dispatch(args)
+        else:  # logs, status: read-only, never take the lock
+            _dispatch(args)
+    except MutationLocked as e:
+        sys.exit(f"Error: {e}")
+
+
+def _dispatch(args: argparse.Namespace) -> None:
     # abort, logs, and status bypass the generic opslog session below: abort
     # configures abort.log itself, logs is read-only (configuring opslog would
     # truncate the very log it reads — mode="w"), and status never writes a
@@ -64,8 +83,7 @@ def main() -> None:
     if args.command == "status":
         sys.exit(cmd_status(args))
 
-    opslog.configure("ark", file=f"{ARK_DATA_DIR}/logs/{args.command}.log",
-                     mode="w")
+    opslog.configure("ark", file=f"{ARK_DATA_DIR}/logs/{args.command}.log", mode="w")
     # Label the cask SIGTERM/failure session path with the real command —
     # cask.lib defaults to "cask", which would write a mismatched
     # `END cask: FAILED` into disable.log (prompt_duration cancels,

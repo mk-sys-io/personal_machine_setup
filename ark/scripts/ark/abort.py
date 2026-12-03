@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Abort — roll back an incomplete `ark enable` via snapshot restore.
 
-Standalone CLI + library for the `ark abort` subcommand. Restores the
+Library for the `ark abort` subcommand. Restores the
 exact pre-enable timeshift snapshot recorded in `{{ .Env.ARK_DATA_PATH }}/state/enable.json`
 — the sole abort oracle (no log reads). Its presence means the enable did
 not cleanly finish; missing → "Nothing to abort", exit 0.
@@ -72,7 +72,9 @@ _SNAPSHOT_RE = re.compile(r"(\d{4}-\d{2}-\d{2})[ _](\d{2})[-:](\d{2})[-:](\d{2})
 # A timeshift --list snapshot row begins with an index number (optionally a
 # `>` marker for the marked snapshot) before the name. Anchoring on the row
 # start keeps header/summary lines with embedded dates out of the parse.
-_ROW_RE = re.compile(r"^\s*\d+\s+(?:>\s+)?(\d{4}-\d{2}-\d{2})[ _]\d{2}[-:]\d{2}[-:]\d{2}")
+_ROW_RE = re.compile(
+    r"^\s*\d+\s+(?:>\s+)?(\d{4}-\d{2}-\d{2})[ _]\d{2}[-:]\d{2}[-:]\d{2}"
+)
 # Generous bound for timeshift --restore (a full-system rsync). A hung
 # restore must not block `ark abort` forever.
 _RESTORE_TIMEOUT = 3600
@@ -103,7 +105,10 @@ def _confirm(prompt: str, *, default: bool = False) -> bool:
 
 # ── Subprocess helper ─────────────────────────────────────────────────────────
 
-def _run(cmd: list[str], *, timeout: int | None = None) -> subprocess.CompletedProcess[str]:
+
+def _run(
+    cmd: list[str], *, timeout: int | None = None
+) -> subprocess.CompletedProcess[str]:
     """Run a timeshift call with LC_ALL=C for locale-stable parsing."""
     env = os.environ.copy()
     env["LC_ALL"] = "C"
@@ -121,6 +126,7 @@ def _run(cmd: list[str], *, timeout: int | None = None) -> subprocess.CompletedP
 
 
 # ── State-file gate (the sole abort oracle) ───────────────────────────────────
+
 
 def read_state() -> EnableState | None:
     """Read enable.json. None when missing; AbortError when unparseable."""
@@ -147,6 +153,7 @@ def read_state() -> EnableState | None:
 
 
 # ── timeshift --list parsing ──────────────────────────────────────────────────
+
 
 def _canonical(name: str) -> str:
     """Normalize a snapshot name to `YYYY-MM-DD HH:MM:SS` (locale-stable)."""
@@ -190,8 +197,7 @@ def verify_snapshot(snapshot_id: str) -> None:
     result = _run([TIMESHIFT_BIN, "--list"])
     if result.returncode != 0:
         raise AbortError(
-            f"timeshift --list failed: "
-            f"{result.stderr.strip() or result.stdout.strip()}"
+            f"timeshift --list failed: {result.stderr.strip() or result.stdout.strip()}"
         )
     listed = parse_list(result.stdout)
     target = _canonical(snapshot_id)
@@ -217,6 +223,7 @@ def verify_snapshot(snapshot_id: str) -> None:
 
 
 # ── Fail-closed gates ─────────────────────────────────────────────────────────
+
 
 def timeshift_exclusive() -> None:
     """timeshift must be ark-exclusive: no schedules, no cron/boot scripts.
@@ -258,9 +265,11 @@ def validate_restore_hook() -> None:
         content = hook.read_text(errors="replace")
     except OSError as e:
         raise AbortError(f"cannot read restore hook: {e}") from e
-    for needle in ("ENABLE_STATE={{ .Env.ARK_DATA_PATH }}/state/enable.json",
-                   "=== END abort: OK ===",
-                   "chattr +i"):
+    for needle in (
+        "ENABLE_STATE={{ .Env.ARK_DATA_PATH }}/state/enable.json",
+        "=== END abort: OK ===",
+        "chattr +i",
+    ):
         if needle not in content:
             raise AbortError(
                 f"restore hook content mismatch (missing {needle!r}) — "
@@ -287,6 +296,7 @@ def check_gates() -> None:
 
 
 # ── Restore prep (no state mutation) ──────────────────────────────────────────
+
 
 def _scan_immutable(root: str) -> list[str]:
     """Paths under root with the immutable flag (recursive lsattr).
@@ -332,6 +342,7 @@ def restore_prep() -> None:
 
 # ── Restore ───────────────────────────────────────────────────────────────────
 
+
 def restore(snapshot_id: str) -> None:
     """Non-interactive online restore. Never returns on success (timeshift
     forces a reboot); any return is a failure path — no log after the call."""
@@ -347,6 +358,7 @@ def restore(snapshot_id: str) -> None:
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
+
 
 def run(args: argparse.Namespace) -> int:
     """Execute the abort flow. 0 = clean exit, 1 = failure (logged FAILED)."""
@@ -394,21 +406,3 @@ def run(args: argparse.Namespace) -> int:
         print("\nCancelled.", file=sys.stderr)
         return 1
     return 1  # unreachable — restore() raises on any return
-
-
-def main(argv: list[str] | None = None) -> int:
-    if os.geteuid() != 0:
-        print("Error: abort requires root\n  Run: sudo ark abort",
-              file=sys.stderr)
-        return 1
-    parser = argparse.ArgumentParser(
-        prog="abort",
-        description="Roll back an incomplete `ark enable` (snapshot restore).",
-    )
-
-    args = parser.parse_args(argv)
-    return run(args)
-
-
-if __name__ == "__main__":
-    sys.exit(main())

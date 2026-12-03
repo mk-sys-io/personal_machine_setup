@@ -20,6 +20,9 @@
 #      flags across a restore). metadata.json is tiered down (write-hot, no +i)
 #      and is deliberately excluded from this set.
 
+# This hook never takes {{ .Env.ARK_DATA_PATH }}/state/ark.lock: it runs as a
+# child of `ark abort`, which already holds it — a second acquisition deadlocks.
+
 set -u
 
 ENABLE_STATE={{ .Env.ARK_DATA_PATH }}/state/enable.json
