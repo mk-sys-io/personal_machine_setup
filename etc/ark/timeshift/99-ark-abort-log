@@ -14,9 +14,12 @@
 #      presence is the abort gate; if it survived the restore, a reboot would
 #      loop straight back into `ark abort`. This is the only step that must
 #      succeed.
-#   2. append `=== END abort: OK ===` to {{ .Env.ARK_DATA_PATH }}/logs/abort.log (evidence
+#   2. write the tombstone with result `restore` — evidence only. The hook
+#      cannot know the snapshot id, so it records null (never fabricate one).
+#   3. append the journal line — evidence only.
+#   4. append `=== END abort: OK ===` to {{ .Env.ARK_DATA_PATH }}/logs/abort.log (evidence
 #      only — {{ .Env.ARK_DATA_PATH }}/logs is timeshift-excluded so the marker survives).
-#   3. re-apply chattr +i to mode + cask files (rsync does not carry inode
+#   5. re-apply chattr +i to mode + cask files (rsync does not carry inode
 #      flags across a restore). metadata.json is tiered down (write-hot, no +i)
 #      and is deliberately excluded from this set.
 
@@ -26,6 +29,8 @@
 set -u
 
 ENABLE_STATE={{ .Env.ARK_DATA_PATH }}/state/enable.json
+TOMBSTONE={{ .Env.ARK_DATA_PATH }}/state/last-enable.json
+JOURNAL={{ .Env.ARK_DATA_PATH }}/state/gate.journal
 ARK_LOG={{ .Env.ARK_DATA_PATH }}/logs/abort.log
 MODE_FILE={{ .Env.ARK_DATA_PATH }}/mode
 CASK_FILES=({{ .Env.ARK_DATA_PATH }}/cask/system.cask)
@@ -34,8 +39,15 @@ CASK_FILES=({{ .Env.ARK_DATA_PATH }}/cask/system.cask)
 #    NOT guard it — exit non-zero for run-parts to report.
 rm -f "$ENABLE_STATE" || exit 1
 
-# 2. + 3. must never be able to prevent the delete above or each other; guard
-#    each independently.
+# 2. + 3. + 4. must never be able to prevent the delete above or each other;
+#    guard each independently. The gate is already gone, so a failed write
+#    here is an evidence gap, not an open rollback.
+NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+printf '{"snapshot_id":null,"closed_at":"%s","result":"restore"}\n' "$NOW" > "$TOMBSTONE" 2>/dev/null || true
+printf '{"event":"closed","result":"restore","snapshot_id":null,"at":"%s"}\n' "$NOW" >> "$JOURNAL" 2>/dev/null || true
+# Match write_tombstone()/append_journal(): 0600 root (the 0750 state dir
+# already blocks other users; this is defence in depth, best effort).
+chmod 600 "$TOMBSTONE" "$JOURNAL" 2>/dev/null || true
 printf '%s\n' '=== END abort: OK ===' >> "$ARK_LOG" 2>/dev/null || true
 # Exempt from immutable_lib routing: this is a recovery script run by
 # timeshift from the restored filesystem pre-reboot — it must stay pure

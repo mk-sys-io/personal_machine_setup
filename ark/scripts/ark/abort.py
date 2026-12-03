@@ -4,7 +4,9 @@
 Library for the `ark abort` subcommand. Restores the
 exact pre-enable timeshift snapshot recorded in `{{ .Env.ARK_DATA_PATH }}/state/enable.json`
 — the sole abort oracle (no log reads). Its presence means the enable did
-not cleanly finish; missing → "Nothing to abort", exit 0.
+not cleanly finish. When it is absent the tombstone decides: a present
+tombstone is CLOSED ("Nothing to abort", exit 0), no tombstone plus an ark
+snapshot is UNKNOWN (refuse, exit 1), and neither is "never enabled".
 
 Fail-closed: every gate (timeshift excludes, restore hook, ark-exclusivity,
 snapshot presence) must pass before the restore is attempted, else abort
@@ -23,7 +25,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -31,6 +32,14 @@ from typing import TypedDict
 
 import immutable_lib
 import opslog
+
+from ark import (
+    ArkError,
+    _canonical,
+    _snapshots_with_prefix,
+    parse_list,
+    read_tombstone,
+)
 
 # ── Paths (gomplate-rendered at deploy; repo source keeps the markers) ───────
 
@@ -64,16 +73,6 @@ _SCHEDULE_KEYS: tuple[str, ...] = (
     "schedule_hourly",
     "schedule_boot",
 )
-# Matches timeshift snapshot names in both display and on-disk forms:
-#   2024-06-07 14:28:16   (display, date_format)
-#   2024-06-07_14-28-16   (on-disk directory name)
-_SNAPSHOT_RE = re.compile(r"(\d{4}-\d{2}-\d{2})[ _](\d{2})[-:](\d{2})[-:](\d{2})")
-# A timeshift --list snapshot row begins with an index number (optionally a
-# `>` marker for the marked snapshot) before the name. Anchoring on the row
-# start keeps header/summary lines with embedded dates out of the parse.
-_ROW_RE = re.compile(
-    r"^\s*\d+\s+(?:>\s+)?(\d{4}-\d{2}-\d{2})[ _]\d{2}[-:]\d{2}[-:]\d{2}"
-)
 # Generous bound for timeshift --restore (a full-system rsync). A hung
 # restore must not block `ark abort` forever.
 _RESTORE_TIMEOUT = 3600
@@ -85,7 +84,7 @@ class EnableState(TypedDict):
     started_at: str
 
 
-class AbortError(RuntimeError):
+class AbortError(ArkError):
     """Fatal abort-flow failure with a user-facing recovery hint."""
 
 
@@ -152,30 +151,6 @@ def read_state() -> EnableState | None:
 
 
 # ── timeshift --list parsing ──────────────────────────────────────────────────
-
-
-def _canonical(name: str) -> str:
-    """Normalize a snapshot name to `YYYY-MM-DD HH:MM:SS` (locale-stable)."""
-    m = _SNAPSHOT_RE.search(name)
-    if not m:
-        return name.strip()
-    return f"{m.group(1)} {m.group(2)}:{m.group(3)}:{m.group(4)}"
-
-
-def parse_list(output: str) -> set[str]:
-    """Extract the set of snapshot names from `timeshift --list` output.
-
-    Only anchored snapshot rows (leading index number) are considered —
-    header/summary lines with embedded dates are ignored.
-    """
-    names: set[str] = set()
-    for line in output.splitlines():
-        if not _ROW_RE.match(line):
-            continue
-        m = _SNAPSHOT_RE.search(line)
-        if m:
-            names.add(_canonical(m.group(0)))
-    return names
 
 
 def _backup_root(list_output: str) -> Path | None:
@@ -367,8 +342,28 @@ def run(args: argparse.Namespace) -> int:
         opslog.set_step("Gate")
         state = read_state()
         if state is None:
+            # Precedence (context.md, Abort-gate contract): gate absent +
+            # tombstone present = CLOSED; tombstone absent + an ark snapshot
+            # = UNKNOWN (refuse); neither = never enabled.
+            tombstone = read_tombstone()
+            if tombstone is not None:
+                print("Nothing to abort")
+                opslog.ok(
+                    "Nothing to abort — gate closed "
+                    f"({tombstone.get('result')} at {tombstone.get('closed_at')})"
+                )
+                opslog.end_session("abort", "OK")
+                return 0
+            snapshots = sorted(_snapshots_with_prefix())
+            if snapshots:
+                raise AbortError(
+                    "no abort gate and no tombstone, but ark snapshot(s) exist: "
+                    f"{', '.join(snapshots)}\n"
+                    "  The gate state is UNKNOWN — inspect with: timeshift --list\n"
+                    "  Run: sudo ark status"
+                )
             print("Nothing to abort")
-            opslog.ok("Nothing to abort — no state file")
+            opslog.ok("Nothing to abort — no gate, no tombstone, no ark snapshot")
             opslog.end_session("abort", "OK")
             return 0
 
@@ -390,7 +385,7 @@ def run(args: argparse.Namespace) -> int:
 
         opslog.set_step("Restore")
         restore(state["snapshot_id"])
-    except AbortError as e:
+    except ArkError as e:
         opslog.error(str(e))
         opslog.end_session("abort", "FAILED")
         print(f"Error: {e}", file=sys.stderr)

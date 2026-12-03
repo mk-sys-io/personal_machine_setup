@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -19,16 +20,17 @@ from ark import (
     DISABLE_ROOT_PASSWORD,
     STATE_FILE,
     TLE_TIMEOUT,
-    _delete_state,
+    ArkError,
     _format_remaining,
     _get_user,
+    close_gate,
     reboot_with_countdown,
 )
 
 # ── Disable helpers ───────────────────────────────────────────────────────────
 
 
-class _DisableError(RuntimeError):
+class _DisableError(ArkError):
     """Fatal disable failure with a user-facing message."""
 
 
@@ -52,7 +54,10 @@ def _usermod_password_fallback() -> None:
     try:
         h = subprocess.run(
             ["openssl", "passwd", "-6", DISABLE_ROOT_PASSWORD],
-            capture_output=True, text=True, timeout=30, check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
         )
     except (subprocess.SubprocessError, OSError) as e:
         raise _DisableError(
@@ -67,7 +72,10 @@ def _usermod_password_fallback() -> None:
         )
     r = subprocess.run(
         ["usermod", "-p", hash_, "root"],
-        capture_output=True, text=True, timeout=10, check=False,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
     )
     if r.returncode != 0:
         raise _DisableError(
@@ -90,7 +98,10 @@ def _reset_root_password() -> None:
         r = subprocess.run(
             ["chpasswd", "-c", "YESCRYPT"],
             input=f"root:{DISABLE_ROOT_PASSWORD}",
-            capture_output=True, text=True, timeout=10, check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
         )
     except (subprocess.SubprocessError, OSError) as e:
         opslog.warn(f"chpasswd -c YESCRYPT raised: {e} — trying usermod fallback")
@@ -155,7 +166,10 @@ def _tle_gate() -> None:
     try:
         r = subprocess.run(
             [tle_bin, "-d", "-o", "/dev/null", cask_path],
-            capture_output=True, text=True, timeout=TLE_TIMEOUT, check=False,
+            capture_output=True,
+            text=True,
+            timeout=TLE_TIMEOUT,
+            check=False,
         )
     except subprocess.TimeoutExpired as e:
         raise _DisableError(
@@ -181,8 +195,8 @@ def _tle_gate() -> None:
     if unlock_ts is None:
         meta = lib._load_cask_metadata()
         if meta is not None:
-            unlock_ts = (
-                meta["cask_timestamp"] + lib.parse_duration(meta["tle_duration"])
+            unlock_ts = meta["cask_timestamp"] + lib.parse_duration(
+                meta["tle_duration"]
             )
 
     if unlock_ts is None:
@@ -202,7 +216,7 @@ def cmd_disable() -> None:
     """Focused → unrestricted (ark-disable-flow.md)."""
     try:
         _run_disable()
-    except _DisableError as e:
+    except ArkError as e:
         opslog.error(str(e))
         opslog.end_session("disable", "FAILED")
         sys.exit(f"Error: {e}")
@@ -213,8 +227,7 @@ def cmd_disable() -> None:
     except immutable_lib.ImmutableError as e:
         opslog.error(str(e))
         opslog.end_session("disable", "FAILED")
-        sys.exit(f"Error: {e}\n"
-                 "  Re-run: ark disable (repair re-applies the flag)")
+        sys.exit(f"Error: {e}\n  Re-run: ark disable (repair re-applies the flag)")
     except KeyboardInterrupt:
         opslog.end_session("disable", "FAILED")
         print("\nCancelled.", file=sys.stderr)
@@ -248,11 +261,27 @@ def _run_disable() -> None:
             "re-run ark disable) or: ark abort"
         )
 
+    gate_snapshot_id: str | None = None
     if Path(STATE_FILE).is_file():
         opslog.warn(
             "stale enable.json present — an interrupted enable left the abort "
             "gate armed; it will be cleared on a successful disable"
         )
+        # Best effort: record which snapshot the cleared gate pinned. A
+        # corrupt/unreadable gate is stale state that disable clears anyway
+        # — record null, never fabricate an id.
+        try:
+            gate = json.loads(Path(STATE_FILE).read_text())
+        except (OSError, ValueError):
+            gate = None
+        if isinstance(gate, dict):
+            candidate = gate.get("snapshot_id")
+            if isinstance(candidate, str) and candidate:
+                gate_snapshot_id = candidate
+        if gate_snapshot_id is None:
+            opslog.warn(
+                "enable.json has no readable snapshot_id — tombstone will record null"
+            )
 
     opslog.set_step("TLE gate")
     _tle_gate()
@@ -263,6 +292,7 @@ def _run_disable() -> None:
 
     opslog.set_step("Sudo restore")
     from ark import adduser_sudo
+
     if not adduser_sudo():
         raise _DisableError(
             "failed to restore sudo group\n"
@@ -276,8 +306,12 @@ def _run_disable() -> None:
         netmgr.policies.deploy_if_needed()
         netmgr.dns.configure("unrestricted")
         netmgr.firewall.apply("unrestricted")
-    except (subprocess.SubprocessError, RuntimeError, OSError,
-            netmgr.wrappers.WrapperError) as e:
+    except (
+        subprocess.SubprocessError,
+        RuntimeError,
+        OSError,
+        netmgr.wrappers.WrapperError,
+    ) as e:
         raise _DisableError(
             f"network configuration failed ({e})\n"
             "  Re-run: ark disable (root password and sudo are already "
@@ -290,8 +324,12 @@ def _run_disable() -> None:
         try:
             netmgr.dns.configure("focused")
             netmgr.firewall.apply("focused")
-        except (subprocess.SubprocessError, RuntimeError, OSError,
-                netmgr.wrappers.WrapperError) as e:
+        except (
+            subprocess.SubprocessError,
+            RuntimeError,
+            OSError,
+            netmgr.wrappers.WrapperError,
+        ) as e:
             opslog.error(f"rollback to focused failed ({e})")
         raise _DisableError(
             f"failed to verify mode write — check {ARK_DATA_DIR}/mode\n"
@@ -302,7 +340,7 @@ def _run_disable() -> None:
     netmgr.guards.capture_package_baseline()
     opslog.ok("package baseline captured")
 
-    _delete_state()
+    close_gate("disable-ok", gate_snapshot_id)
     opslog.ok("enable.json cleared — abort gate disarmed")
     opslog.end_session("disable", "OK")
 

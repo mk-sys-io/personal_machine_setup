@@ -22,16 +22,18 @@ from ark import (
     BATTERY_THRESHOLD,
     STATE_FILE,
     TIMESHIFT_SNAPSHOT_PREFIX,
-    _delete_state,
+    ArkError,
     _get_user,
+    _snapshots_with_prefix,
     abort,
+    close_gate,
     reboot_with_countdown,
 )
 
 # ── Enable helpers ────────────────────────────────────────────────────────────
 
 
-class _EnableError(RuntimeError):
+class _EnableError(ArkError):
     """Fatal enable failure with a user-facing message."""
 
 
@@ -78,26 +80,6 @@ def _gate_battery() -> None:
             "  Plug in power or wait until charged, then re-run: ark enable"
         )
     opslog.ok(f"battery {capacity}% ≥ threshold {BATTERY_THRESHOLD}%")
-
-
-def _snapshots_with_prefix() -> set[str]:
-    """Canonical ids of snapshots whose comment is the ark prefix.
-
-    Filters the raw `timeshift --list` output by the prefix comment so a
-    concurrent manual `timeshift --create` (no prefix) can never be pinned
-    as the abort target; recency only breaks same-prefix ties.
-    """
-    result = subprocess.run(
-        ["timeshift", "--list"], capture_output=True, text=True, check=False
-    )
-    if result.returncode != 0:
-        raise _EnableError(
-            f"timeshift --list failed: {result.stderr.strip() or result.stdout.strip()}"
-        )
-    rows = [
-        line for line in result.stdout.splitlines() if TIMESHIFT_SNAPSHOT_PREFIX in line
-    ]
-    return abort.parse_list("\n".join(rows))
 
 
 def _snapshot_create() -> str:
@@ -198,7 +180,7 @@ def cmd_enable() -> None:
     """Transactional focused-mode entry (ark-enable-flow.md)."""
     try:
         _run_enable()
-    except _EnableError as e:
+    except ArkError as e:
         opslog.error(str(e))
         opslog.end_session("enable", "FAILED")
         sys.exit(f"Error: {e}")
@@ -360,6 +342,6 @@ def _run_enable() -> None:
         )
     opslog.ok("user removed from sudo group")
 
+    close_gate("enable-ok", snapshot_id)
     opslog.end_session("enable", "OK")
-    _delete_state()
     reboot_with_countdown(force=True)
