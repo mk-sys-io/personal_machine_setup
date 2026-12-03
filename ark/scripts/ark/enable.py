@@ -12,7 +12,7 @@ import mode
 import netmgr
 import netmgr.blocklist.manage
 import opslog
-from cask import lib, mcask
+from cask import lib
 from cask import system as cask_system
 from cask.lib import CaskError
 
@@ -92,12 +92,10 @@ def _snapshots_with_prefix() -> set[str]:
     )
     if result.returncode != 0:
         raise _EnableError(
-            f"timeshift --list failed: "
-            f"{result.stderr.strip() or result.stdout.strip()}"
+            f"timeshift --list failed: {result.stderr.strip() or result.stdout.strip()}"
         )
     rows = [
-        line for line in result.stdout.splitlines()
-        if TIMESHIFT_SNAPSHOT_PREFIX in line
+        line for line in result.stdout.splitlines() if TIMESHIFT_SNAPSHOT_PREFIX in line
     ]
     return abort.parse_list("\n".join(rows))
 
@@ -114,7 +112,9 @@ def _snapshot_create() -> str:
     comment = f"{TIMESHIFT_SNAPSHOT_PREFIX}-{seq}"
     result = subprocess.run(
         ["timeshift", "--create", "--comments", comment],
-        capture_output=True, text=True, check=False,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     if result.returncode != 0:
         raise _EnableError(
@@ -134,7 +134,9 @@ def _snapshot_create() -> str:
 def _timeshift_delete(snapshot_id: str) -> None:
     result = subprocess.run(
         ["timeshift", "--delete", "--snapshot", snapshot_id],
-        capture_output=True, text=True, check=False,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     if result.returncode != 0:
         raise _EnableError(
@@ -189,29 +191,7 @@ def _write_state(snapshot_id: str) -> None:
                 f"snapshot {snapshot_id} could not be deleted — "
                 "run: ark abort to roll back"
             )
-        raise _EnableError(
-            f"failed to write {STATE_FILE}: {e}\n  {cleanup}"
-        ) from None
-
-
-def _mobile_offer(tle_bin: str) -> None:
-    """Confirmation 1 — inline mobile cask offer. Never a hard stop."""
-    cask_path = os.path.join(lib.CASK_DIR, "mobile.cask")
-    cred_path = os.path.join(lib.CASK_WORK_DIR, "mobile.credentials")
-    if os.path.isfile(cask_path):
-        opslog.info("mobile.cask present — skipping mobile offer")
-        return
-    if not os.path.isfile(cred_path):
-        opslog.warn("no mobile.credentials — no mobile lock offered")
-        return
-    print("\n  Mobile credentials found but not casked.")
-    if not _confirm("  Cask mobile.credentials now? [y/N] ", default=False):
-        opslog.warn("mobile cask declined — proceeding")
-        return
-    if mcask.cask_mobile(tle_bin):
-        opslog.ok("mobile credentials casked")
-    else:
-        opslog.warn("mobile cask declined — proceeding")
+        raise _EnableError(f"failed to write {STATE_FILE}: {e}\n  {cleanup}") from None
 
 
 def cmd_enable() -> None:
@@ -222,16 +202,18 @@ def cmd_enable() -> None:
         opslog.error(str(e))
         opslog.end_session("enable", "FAILED")
         sys.exit(f"Error: {e}")
-    except (netmgr.guards.PrereqError, netmgr.guards.NetworkError,
-            abort.AbortError) as e:
+    except (
+        netmgr.guards.PrereqError,
+        netmgr.guards.NetworkError,
+        abort.AbortError,
+    ) as e:
         opslog.error(str(e))
         opslog.end_session("enable", "FAILED")
         sys.exit(f"Error: {e}")
     except immutable_lib.ImmutableError as e:
         opslog.error(str(e))
         opslog.end_session("enable", "FAILED")
-        sys.exit(f"Error: {e}\n"
-                 "  Run: ark abort to roll back (gate still armed)")
+        sys.exit(f"Error: {e}\n  Run: ark abort to roll back (gate still armed)")
     except KeyboardInterrupt:
         opslog.end_session("enable", "FAILED")
         print("\nCancelled.", file=sys.stderr)
@@ -276,10 +258,7 @@ def _run_enable() -> None:
     if current != "unrestricted":
         raise _EnableError(f"cannot enable from {current} mode")
 
-    # ── Phase 2 — Confirmations 1-2 + snapshot + state file ───────────────────
-    opslog.set_step("Mobile cask")
-    _mobile_offer(tle_bin)
-
+    # ── Phase 2 — Confirmations + snapshot + state file ───────────────────────
     opslog.set_step("Impact confirmation")
     print("\n  Enable Focus Mode\n")
     print("  State: unrestricted -> focused\n")
@@ -341,8 +320,7 @@ def _run_enable() -> None:
         cask_system.cask_credentials(tle_bin, duration)
     except CaskError as e:
         raise _EnableError(
-            f"cask failed ({e})\n  Run: ark abort to roll back "
-            "(gate still armed)"
+            f"cask failed ({e})\n  Run: ark abort to roll back (gate still armed)"
         ) from None
 
     opslog.set_step("Network lockdown")
@@ -352,8 +330,12 @@ def _run_enable() -> None:
         netmgr.firewall.apply("focused")
         # Rebuild shims + inet before sudo removal (plan §5 — deploy is ungated)
         netmgr.wrappers.deploy()
-    except (subprocess.SubprocessError, RuntimeError, OSError,
-            netmgr.wrappers.WrapperError) as e:
+    except (
+        subprocess.SubprocessError,
+        RuntimeError,
+        OSError,
+        netmgr.wrappers.WrapperError,
+    ) as e:
         raise _EnableError(
             f"network configuration failed ({e})\n"
             "  Run: ark abort to roll back (gate still armed)"
@@ -370,6 +352,7 @@ def _run_enable() -> None:
 
     opslog.set_step("Sudo removal")
     from ark import deluser_sudo
+
     if not deluser_sudo():
         raise _EnableError(
             "failed to remove user from sudo group\n"

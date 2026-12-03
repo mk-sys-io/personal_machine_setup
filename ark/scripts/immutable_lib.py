@@ -6,7 +6,7 @@ goes through this module so flag handling is uniform:
 fail-loud on clear, verify-after-set with one retry, and crash-safe
 self-heal via ``*.old`` promotion.
 
-Root-only: all ark flows that touch flags run as root (ark, mcask, cask_system
+Root-only: all ark flows that touch flags run as root (ark and cask_system
 are NOPASSWD-root; cask_system.py enforces ``os.geteuid() == 0``). ``lsattr``
 reads work for unprivileged paths, but set/clear/repair are checked.
 
@@ -38,6 +38,7 @@ def require_root() -> None:
             + f"got euid {os.geteuid()}"
         )
 
+
 def check_available() -> None:
     """Fail with an actionable message if chattr/lsattr are missing."""
     missing = [t for t in ("chattr", "lsattr") if shutil.which(t) is None]
@@ -52,7 +53,9 @@ def flag_status(path: str) -> str:
     if not os.path.lexists(path):
         return "missing"
     try:
-        res = subprocess.run(["lsattr", "--", path], capture_output=True, text=True, check=False)
+        res = subprocess.run(
+            ["lsattr", "--", path], capture_output=True, text=True, check=False
+        )
     except OSError:
         return "unknown"
     if res.returncode != 0:
@@ -88,7 +91,9 @@ def set_immutable(path: str) -> None:
     if status == "unknown":
         _verify_readable(path)
     for attempt in (1, 2):
-        res = subprocess.run(["chattr", "+i", path], capture_output=True, text=True, check=False)
+        res = subprocess.run(
+            ["chattr", "+i", path], capture_output=True, text=True, check=False
+        )
         if res.returncode != 0:
             if attempt == 2:
                 raise ImmutableError(
@@ -116,12 +121,12 @@ def clear_immutable(path: str, strict: bool = True) -> None:
         return
     if status == "unknown":
         _verify_readable(path)
-    res = subprocess.run(["chattr", "-i", path], capture_output=True, text=True, check=False)
+    res = subprocess.run(
+        ["chattr", "-i", path], capture_output=True, text=True, check=False
+    )
     if res.returncode != 0:
         if strict:
-            raise ImmutableError(
-                f"chattr -i failed on {path}: {res.stderr.strip()}"
-            )
+            raise ImmutableError(f"chattr -i failed on {path}: {res.stderr.strip()}")
         return
     if is_immutable(path) and strict:
         raise ImmutableError(f"chattr -i reported success but flag still set on {path}")

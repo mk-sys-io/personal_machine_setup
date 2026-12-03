@@ -26,7 +26,6 @@ ARK_LIB={{ .Env.ARK_DATA_PATH }}/scripts/immutable_lib.py
 WHITELIST=(
     {{ .Env.ARK_DATA_PATH }}/mode
     {{ .Env.ARK_DATA_PATH }}/cask/system.cask
-    {{ .Env.ARK_DATA_PATH }}/cask/mobile.cask
     {{ .Env.ARK_DATA_PATH }}/cask/metadata.json
     /etc/resolv.conf
 )

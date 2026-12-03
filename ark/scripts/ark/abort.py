@@ -55,7 +55,6 @@ _TS_EXCLUDES: tuple[str, str] = (
 _CLEAR_PATHS: tuple[str, ...] = (
     MODE_FILE,
     f"{CASK_DIR}/system.cask",
-    f"{CASK_DIR}/mobile.cask",
     f"{CASK_DIR}/metadata.json",
 )
 _SCHEDULE_KEYS: tuple[str, ...] = (

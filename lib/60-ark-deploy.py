@@ -111,9 +111,18 @@ def deploy_adapters(lib_path: str) -> bool:
     log_step("Deploying adapters")
     changed = False
     _mkdir_p(lib_path)
-    changed |= deploy_file(REPO_ROOT / "etc/ark/adapters/discover-session.py", f"{lib_path}/discover-session.py")
-    changed |= deploy_file(REPO_ROOT / "etc/ark/adapters/clipboard-clear.sh", f"{lib_path}/clipboard-clear.sh", "755")
-    changed |= deploy_file(REPO_ROOT / "etc/ark/adapters/terminal", f"{lib_path}/terminal", "755")
+    changed |= deploy_file(
+        REPO_ROOT / "etc/ark/adapters/discover-session.py",
+        f"{lib_path}/discover-session.py",
+    )
+    changed |= deploy_file(
+        REPO_ROOT / "etc/ark/adapters/clipboard-clear.sh",
+        f"{lib_path}/clipboard-clear.sh",
+        "755",
+    )
+    changed |= deploy_file(
+        REPO_ROOT / "etc/ark/adapters/terminal", f"{lib_path}/terminal", "755"
+    )
     log_ok(f"Adapters deployed to {lib_path}")
     return changed
 
@@ -140,8 +149,14 @@ def deploy_ark_scripts(data_path: str) -> bool:
             _mkdir_p(f"{scripts}/{rel.parent}")
             changed |= deploy_file(f, f"{scripts}/{rel}")
     # immutable.sh wrapper + netns allowlist
-    changed |= deploy_file(REPO_ROOT / "etc/ark/immutable/immutable.sh", f"{scripts}/immutable.sh", "755")
-    changed |= deploy_file(REPO_ROOT / "etc/ark/netns-exec-allowlist.txt", f"{data_path}/netns-exec-allowlist.txt", "644")
+    changed |= deploy_file(
+        REPO_ROOT / "etc/ark/immutable/immutable.sh", f"{scripts}/immutable.sh", "755"
+    )
+    changed |= deploy_file(
+        REPO_ROOT / "etc/ark/netns-exec-allowlist.txt",
+        f"{data_path}/netns-exec-allowlist.txt",
+        "644",
+    )
     log_ok("Ark scripts deployed")
     return changed
 
@@ -165,9 +180,13 @@ def deploy_nftables(data_path: str) -> bool:
     """Deploy nftables base + staged copies. Returns True if changed."""
     log_step("Deploying nftables")
     changed = False
-    changed |= deploy_file(REPO_ROOT / "etc/ark/nftables/nftables.conf.base", "/etc/nftables.conf")
     changed |= deploy_file(
-        REPO_ROOT / "etc/ark/nftables/nftables.conf.base", f"{data_path}/nftables.conf.base", "640"
+        REPO_ROOT / "etc/ark/nftables/nftables.conf.base", "/etc/nftables.conf"
+    )
+    changed |= deploy_file(
+        REPO_ROOT / "etc/ark/nftables/nftables.conf.base",
+        f"{data_path}/nftables.conf.base",
+        "640",
     )
     changed |= deploy_file(
         REPO_ROOT / "etc/ark/nftables/nftables.conf.restricted",
@@ -240,15 +259,13 @@ def deploy_sysctl() -> bool:
 
 
 def deploy_bin_scripts(bin_path: str) -> bool:
-    """Remove retired bins + deploy mcask/uncask. True if a bin changed."""
+    """Remove retired bins. True if a bin changed."""
     log_step("Deploying bin scripts")
     changed = False
     run_priv("rm", "-f", f"{bin_path}/cask-mobile")
     run_priv("rm", "-f", f"{bin_path}/lockdown")
     # One-time: remove the pre-rename polkit filename (renamed 99-ark-polkit).
     run_priv("rm", "-f", "/etc/polkit-1/rules.d/99-internet-lockdown.rules")
-    changed |= deploy_file(REPO_ROOT / "ark/scripts/cask/mcask.py", f"{bin_path}/mcask", "755")
-    changed |= deploy_file(REPO_ROOT / "ark/scripts/cask/uncask.py", f"{bin_path}/uncask", "755")
     log_ok(f"Bin scripts deployed to {bin_path}")
     return changed
 
@@ -257,7 +274,9 @@ def deploy_ark(bin_path: str) -> bool:
     """Deploy ark CLI + netmgr entry points. Returns True if changed."""
     log_step("Deploying ark tools")
     changed = False
-    changed |= deploy_file(REPO_ROOT / "etc/ark/netmgr-bin.py", f"{bin_path}/netmgr", "755")
+    changed |= deploy_file(
+        REPO_ROOT / "etc/ark/netmgr-bin.py", f"{bin_path}/netmgr", "755"
+    )
     changed |= deploy_file(REPO_ROOT / "ark/scripts/ark.py", f"{bin_path}/ark", "755")
     log_ok(f"Ark tools deployed to {bin_path}")
     return changed
@@ -281,27 +300,30 @@ def deploy_ark_perms(data_path: str) -> bool:
     # Bare test (no sudo): the parent dir is user-traversable here.
     if not os.path.isfile(f"{data_path}/mode"):
         _run_fatal(
-            "sh", "-c",
+            "sh",
+            "-c",
             f"printf 'unrestricted\\n' | tee {shlex.quote(data_path + '/mode')} >/dev/null",
         )
         changed = True
     # Migration: old seal dir → cask (S9). One-time — runs only while /opt/ark/seal exists.
-    if priv_exists("-d", f"{data_path}/seal") and not priv_exists("-e", f"{data_path}/cask"):
+    if priv_exists("-d", f"{data_path}/seal") and not priv_exists(
+        "-e", f"{data_path}/cask"
+    ):
         run_priv(
-            "chattr", "-i",
+            "chattr",
+            "-i",
             f"{data_path}/seal/system.sealed",
-            f"{data_path}/seal/mobile.sealed",
             f"{data_path}/seal/metadata.json",
         )
         _run_fatal("mv", f"{data_path}/seal", f"{data_path}/cask")
         # Rename casked files to the new-world names (inside the one-time guard).
         if priv_exists("-f", f"{data_path}/cask/system.sealed"):
-            _run_fatal("mv", f"{data_path}/cask/system.sealed", f"{data_path}/cask/system.cask")
-        if priv_exists("-f", f"{data_path}/cask/mobile.sealed"):
-            _run_fatal("mv", f"{data_path}/cask/mobile.sealed", f"{data_path}/cask/mobile.cask")
+            _run_fatal(
+                "mv", f"{data_path}/cask/system.sealed", f"{data_path}/cask/system.cask"
+            )
         log(f"Migrated {data_path}/seal → {data_path}/cask")
         changed = True
-    run_priv("chattr", "-i", f"{data_path}/cask/system.cask", f"{data_path}/cask/mobile.cask")
+    run_priv("chattr", "-i", f"{data_path}/cask/system.cask")
     _run_fatal("chown", "-R", "root:root", data_path)
     _run_fatal("chmod", "755", data_path)
     _mkdir_p(f"{data_path}/cask")
@@ -316,16 +338,17 @@ def deploy_ark_perms(data_path: str) -> bool:
     _run_fatal("chmod", "750", f"{data_path}/logs")
     # Raw chattr: deploy-time set (repair_immutable below self-heals).
     run_priv("chattr", "+i", f"{data_path}/mode")
-    run_priv("chattr", "+i", f"{data_path}/cask/system.cask", f"{data_path}/cask/mobile.cask")
+    run_priv("chattr", "+i", f"{data_path}/cask/system.cask")
 
     # Self-heal any crash-interrupted cask/mode writes, then verify flags.
     # metadata.json is write-hot fallback metadata — atomic replace, no +i.
     immutable_lib = f"{data_path}/scripts/immutable_lib.py"
     rc, out = run_priv(
-        "python3", immutable_lib, "repair",
+        "python3",
+        immutable_lib,
+        "repair",
         f"{data_path}/mode",
         f"{data_path}/cask/system.cask",
-        f"{data_path}/cask/mobile.cask",
     )
     for line in out.splitlines():
         log(line)
@@ -333,7 +356,10 @@ def deploy_ark_perms(data_path: str) -> bool:
         log_error("immutable_lib repair reported failures — verifying below")
 
     imm_fail = False
-    for f in (f"{data_path}/mode", f"{data_path}/cask/system.cask", f"{data_path}/cask/mobile.cask"):
+    for f in (
+        f"{data_path}/mode",
+        f"{data_path}/cask/system.cask",
+    ):
         if priv_exists("-e", f):
             # Exact match: immutable_lib prints NOT-IMMUTABLE when the flag is
             # clear, and a substring test would match that too (plans/archive/60-ark.sh:453
@@ -343,7 +369,9 @@ def deploy_ark_perms(data_path: str) -> bool:
                 log_error(f"Immutable flag missing on {f}")
                 imm_fail = True
     if imm_fail:
-        log_error("Immutable-flag verification failed — fix the flags, then re-run deploy")
+        log_error(
+            "Immutable-flag verification failed — fix the flags, then re-run deploy"
+        )
         raise RuntimeError("immutable-flag verification failed")
     log_ok("Ark permissions set")
     return changed
@@ -461,8 +489,11 @@ def deploy_timeshift(data_path: str, helpers_dir: Path) -> bool:
         return changed
     rc_before, hash_before = run_priv("sha256sum", tsjson)
     rc, out = run_priv(
-        "python3", str(helpers_dir / "timeshift_excludes.py"), tsjson,
-        f"{data_path}/logs/***", f"{data_path}/state/***",
+        "python3",
+        str(helpers_dir / "timeshift_excludes.py"),
+        tsjson,
+        f"{data_path}/logs/***",
+        f"{data_path}/state/***",
     )
     for line in out.splitlines():
         log(line)

@@ -28,7 +28,7 @@ set -u
 ENABLE_STATE={{ .Env.ARK_DATA_PATH }}/state/enable.json
 ARK_LOG={{ .Env.ARK_DATA_PATH }}/logs/abort.log
 MODE_FILE={{ .Env.ARK_DATA_PATH }}/mode
-CASK_FILES=({{ .Env.ARK_DATA_PATH }}/cask/system.cask {{ .Env.ARK_DATA_PATH }}/cask/mobile.cask)
+CASK_FILES=({{ .Env.ARK_DATA_PATH }}/cask/system.cask)
 
 # 1. Delete first. A failure here must surface (re-abort loop risk), so do
 #    NOT guard it — exit non-zero for run-parts to report.

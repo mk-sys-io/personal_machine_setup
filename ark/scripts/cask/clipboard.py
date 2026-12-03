@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Clipboard clearing for the cask/uncask credential flows.
+"""Clipboard clearing for the cask credential flow.
 
 Extracted from cask_lib.py so all clipboard knowledge — clipse/wl-copy,
 Wayland session discovery, and the XDG env needed to reach the live session —
@@ -149,8 +149,15 @@ def clear_clipboard(purge: bool = False) -> None:
     # clipse -clear-all (primary — wipes pinned items + image files too)
     try:
         r = subprocess.run(
-            ["sudo", "-H", "-u", f"#{MIKE_UID}", PRESERVE_SESSION_ENV,
-             "clipse", "-clear-all"],
+            [
+                "sudo",
+                "-H",
+                "-u",
+                f"#{MIKE_UID}",
+                PRESERVE_SESSION_ENV,
+                "clipse",
+                "-clear-all",
+            ],
             env=env,
             capture_output=True,
             timeout=10,
@@ -168,8 +175,15 @@ def clear_clipboard(purge: bool = False) -> None:
     # wl-copy --clear (fallback / belt-and-suspenders)
     try:
         r = subprocess.run(
-            ["sudo", "-H", "-u", f"#{MIKE_UID}", PRESERVE_SESSION_ENV,
-             "wl-copy", "--clear"],
+            [
+                "sudo",
+                "-H",
+                "-u",
+                f"#{MIKE_UID}",
+                PRESERVE_SESSION_ENV,
+                "wl-copy",
+                "--clear",
+            ],
             env=env,
             capture_output=True,
             timeout=10,

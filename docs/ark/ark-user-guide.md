@@ -20,8 +20,8 @@ On this machine `ark` is aliased to `sudo /usr/local/bin/ark`, so plain
 
 Move from `unrestricted` → `focused`. Runs only from unrestricted mode
 (enable-from-focused is an **error**, not a no-op). Confirmation flow:
-mobile-cask offer → impact confirm → Timeshift snapshot → final point of no
-return → cask root password → focused configs → sudo removal → reboot.
+impact confirm → Timeshift snapshot → final point of no return → cask root
+password → focused configs → sudo removal → reboot.
 
 A 10 s countdown before the reboot can be cancelled; cancelling exits cleanly
 with the abort gate still armed.
@@ -96,21 +96,7 @@ is in.
 Credentials are encrypted with a timelock (tle) at the time they're casked;
 they can only be decrypted after the timer expires.
 
-### `mcask`
-
-`sudo mcask` — cask `mobile.credentials` (user-created) with timelock
-encryption — encrypt, shred the plaintext, clear the clipboard and shell
-history. Requires network stability, the tle binary, and a non-empty
-`mobile.credentials`. (NOPASSWD via sudoers; the inline mobile-cask offer
-inside `ark enable` uses the same reboot-free core.)
-
-### `uncask`
-
-`sudo uncask` — decrypt + display casked mobile credentials (NOPASSWD via
-sudoers; reads the root-owned cask directory, decrypts, and shows the
-plaintext). Prompts for confirmation before decrypting.
-
-System credentials are never uncasked directly — recovery goes exclusively
+System credentials are never decrypted directly — recovery goes exclusively
 through `ark disable` (root password reset + sudo restore + network
 transition).
 

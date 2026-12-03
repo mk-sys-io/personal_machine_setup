@@ -28,8 +28,7 @@ Cmnd_Alias NETMGR = /usr/local/bin/netmgr namespace exec *, \
                     /usr/local/bin/netmgr allowlist search *, \
                     /usr/local/bin/netmgr status, \
                     /usr/local/bin/netmgr search *
-Cmnd_Alias CORE = /usr/local/bin/ark, /usr/local/bin/mcask, \
-                  /usr/local/bin/uncask, \
+Cmnd_Alias CORE = /usr/local/bin/ark, \
                   {{ .Env.ARK_DATA_PATH }}/scripts/immutable.sh *
 Cmnd_Alias MISC = /usr/bin/powerprofilesctl set *, \
                   /usr/bin/install -D -m 755 /home/{{ .Env.USERNAME }}/linux_setup/tools/* /usr/local/bin/*

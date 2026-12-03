@@ -5,6 +5,7 @@ shim) and ``__main__.py`` (``python -m netmgr``) can import it. Blocklist
 commands are flattened to top-level — ``netmgr generate`` not
 ``netmgr blocklist generate``.
 """
+
 from __future__ import annotations
 
 import json
@@ -57,7 +58,12 @@ def generate() -> None:
 def download(
     urls: Annotated[list[str], typer.Argument(help="URL(s) to download")],
     force: Annotated[
-        bool, typer.Option("--force", "-f", help="Accepted for compatibility (downloads always refresh)")
+        bool,
+        typer.Option(
+            "--force",
+            "-f",
+            help="Accepted for compatibility (downloads always refresh)",
+        ),
     ] = False,
     name: Annotated[str | None, typer.Option("--name", "-n")] = None,
 ) -> None:
@@ -167,7 +173,9 @@ def search(
 
 @app.command()
 def purge(
-    targets: Annotated[list[str] | None, typer.Argument(help="UUID(s) or position(s) to purge")] = None,
+    targets: Annotated[
+        list[str] | None, typer.Argument(help="UUID(s) or position(s) to purge")
+    ] = None,
     all_domains: Annotated[bool, typer.Option("--all")] = False,
     yes: Annotated[bool, typer.Option("-y", "--yes")] = False,
 ) -> None:
@@ -299,7 +307,12 @@ def src_toggle(
 @src_app.command("update")
 def src_update(
     force: Annotated[
-        bool, typer.Option("--force", "-f", help="Accepted for compatibility (downloads always refresh)")
+        bool,
+        typer.Option(
+            "--force",
+            "-f",
+            help="Accepted for compatibility (downloads always refresh)",
+        ),
     ] = False,
 ) -> None:
     """Re-download all enabled sources and regenerate blocklist."""
@@ -314,7 +327,12 @@ def src_update(
 @src_app.command("download")
 def src_download(
     force: Annotated[
-        bool, typer.Option("--force", "-f", help="Accepted for compatibility (downloads always refresh)")
+        bool,
+        typer.Option(
+            "--force",
+            "-f",
+            help="Accepted for compatibility (downloads always refresh)",
+        ),
     ] = False,
 ) -> None:
     """Download all enabled sources without regenerating the blocklist."""
@@ -375,8 +393,8 @@ def main_callback(
     # file= takes a path string, never True (audit C5) — opslog appends to the
     # per-service log under ARK_DATA_PATH/logs/
     # Log to user-writable location — netmgr namespace run is user-space and
-    # cannot write to /opt/ark/logs/ without root.  Other ark tools (ark,
-    # mcask, uncask) run as root and keep logging to ARK_DATA_PATH/logs/.
+    # cannot write to /opt/ark/logs/ without root. Ark itself runs as root and
+    # keeps logging to ARK_DATA_PATH/logs/.
     user_log = os.path.expanduser("~/.local/logs/netmgr.log")
     opslog.configure(
         "netmgr",
@@ -422,8 +440,12 @@ def ns_run(
         list[str] | None,
         typer.Argument(help="Command to run in the right network context"),
     ] = None,
-    list_grants: Annotated[bool, typer.Option("--list", help="Show grants table")] = False,
-    status: Annotated[bool, typer.Option("--status", help="Show mode · service · grants")] = False,
+    list_grants: Annotated[
+        bool, typer.Option("--list", help="Show grants table")
+    ] = False,
+    status: Annotated[
+        bool, typer.Option("--status", help="Show mode · service · grants")
+    ] = False,
 ) -> None:
     """Run a command in the correct network context for the current mode."""
     namespace.run_cmd(cmd or [], show_list=list_grants, show_status=status)
@@ -480,7 +502,9 @@ def sys_setup_podman_dns() -> None:
 
 @al_app.command("list")
 def al_list(
-    section: Annotated[str | None, typer.Option("--section", "-s", help="Section to list")] = None,
+    section: Annotated[
+        str | None, typer.Option("--section", "-s", help="Section to list")
+    ] = None,
 ) -> None:
     """List allowlist domains with per-section headers."""
     allowlist.list_sections(section)

@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Shared library for cask and uncask operations."""
+"""Shared library for cask operations."""
 
 from __future__ import annotations
 
@@ -36,11 +36,13 @@ MIKE_UID: int = MIKE.pw_uid
 MIKE_GID: int = MIKE.pw_gid
 HOME_DIR: str = MIKE.pw_dir
 CASK_DIR: str = "{{ .Env.ARK_DATA_PATH }}/cask"  # casked files (root-owned)
-CASK_WORK_DIR: str = os.path.join(HOME_DIR, ".local", "share", "cask")  # working dir (user-owned)
+CASK_WORK_DIR: str = os.path.join(
+    HOME_DIR, ".local", "share", "cask"
+)  # working dir (user-owned)
 MODE_FILE: str = "{{ .Env.ARK_DATA_PATH }}/mode"
 
 # ── Adapter PATH resolution ──────────────────────────────────────────────────
-# Ensure etc/ark/adapters/ is in PATH so cask/uncask find adapters by name.
+# Ensure etc/ark/adapters/ is in PATH so cask flows find adapters by name.
 
 ARK_LIB: str = os.environ.get("ARK_LIB_PATH", "/usr/local/lib/ark")
 os.environ["PATH"] = f"{ARK_LIB}:{os.environ['PATH']}"
@@ -55,8 +57,6 @@ SHELL_HISTORY_FILES: Sequence[str] = "{{ .Env.SHELL_HISTORY_FILES }}".split()
 _signal_component: str = "cask"
 _COMPONENT_LABELS: dict[str, str] = {
     "cask": "Cask",
-    "mcask": "Mobile cask",
-    "uncask": "Uncask",
 }
 
 
@@ -75,8 +75,8 @@ def ensure_cask_dirs() -> None:
     # Convergent with the /opt/ark/seal → cask migration in deploy_ark_perms —
     # each layer heals the store it touches. No-op on fresh installs.
     # (The old install-time empty credential touch + chmod 600 is retired:
-    # no caller needs the empties — enable warns on missing mobile creds and
-    # mcask gates on non-empty, which empty files fail anyway.)
+    # callers prepare their own plaintext, and a zero-byte file is rejected
+    # before encryption.)
     legacy = os.path.join(HOME_DIR, ".local", "share", "seal")
     if os.path.isdir(legacy) and not os.path.lexists(CASK_WORK_DIR):
         os.rename(legacy, CASK_WORK_DIR)
@@ -110,8 +110,7 @@ def gate_network() -> None:
     """Pre-flight network gates — delegates to netmgr.guards.check_prereqs().
 
     Single source of truth for the DNS/TCP/TLE checks. Translates
-    NetworkError/PrereqError to CaskError so mcask/uncask callers are
-    unchanged.
+    NetworkError/PrereqError to CaskError so cask callers are unchanged.
     """
     from netmgr import guards
 
@@ -122,14 +121,21 @@ def gate_network() -> None:
 
 
 def gate_tle() -> str:
-    candidates: list[str] = ["{{ .Env.TLE_PRIMARY_PATH }}", "{{ .Env.TLE_FALLBACK_PATH }}"]
+    candidates: list[str] = [
+        "{{ .Env.TLE_PRIMARY_PATH }}",
+        "{{ .Env.TLE_FALLBACK_PATH }}",
+    ]
     for path in candidates:
         if os.path.isfile(path) and os.access(path, os.X_OK):
             return path
-    raise CaskError("tle not found at {{ .Env.TLE_PRIMARY_PATH }} or {{ .Env.TLE_FALLBACK_PATH }}")
+    raise CaskError(
+        "tle not found at {{ .Env.TLE_PRIMARY_PATH }} or {{ .Env.TLE_FALLBACK_PATH }}"
+    )
 
 
-def gate_cred_file(path: str, must_be_empty: bool = False, exists_msg: str | None = None) -> None:
+def gate_cred_file(
+    path: str, must_be_empty: bool = False, exists_msg: str | None = None
+) -> None:
     if not os.path.isfile(path):
         try:
             os.stat(path)
@@ -177,7 +183,9 @@ def clear_browser_data() -> None:
 
         cleanup = cast(list[str], browser["cleanup_files"])
         profile_base = os.path.join(HOME_DIR, str(browser["profile_dir"]))
-        for profile in glob.glob(os.path.join(profile_base, str(browser["profile_glob"]))):
+        for profile in glob.glob(
+            os.path.join(profile_base, str(browser["profile_glob"]))
+        ):
             if not os.path.isdir(profile):
                 continue
             for fname in cleanup:
@@ -229,7 +237,9 @@ def _load_drand_cache() -> bool:
         genesis = info.get("genesis_time")
         period = info.get("period")
         if not isinstance(genesis, int) or not isinstance(period, int):
-            opslog.warn("Invalid drand chain info: expected integer genesis_time and period")
+            opslog.warn(
+                "Invalid drand chain info: expected integer genesis_time and period"
+            )
             return False
         DRAND_CACHE["genesis"] = genesis
         DRAND_CACHE["period"] = period
@@ -252,7 +262,9 @@ def _load_cask_metadata() -> CaskMetadata | None:
     ts = raw.get("cask_timestamp")
     dur = raw.get("tle_duration")
     if not isinstance(ts, int) or not isinstance(dur, str):
-        opslog.warn("Invalid metadata.json: expected integer cask_timestamp and string tle_duration")
+        opslog.warn(
+            "Invalid metadata.json: expected integer cask_timestamp and string tle_duration"
+        )
         return None
     return {"cask_timestamp": ts, "tle_duration": dur}
 
@@ -263,7 +275,7 @@ def check_decrypt_time(tle_bin: str, cask_path: str) -> bool:
     NOTE (fail-open): unlike ark's ``_tle_gate`` (fail-closed), the unknown
     states below — tle failed with no drand round, or drand unreachable —
     return True (treat as expired). This is a deliberate availability-over-
-    strictness trade for the user-facing uncask/mcask tools: on uncertainty
+    strictness trade for the user-facing cask tooling: on uncertainty
     we let the user try and get a clear decrypt error, rather than a lockout.
     The clock comparison below is the same ``time.time()`` vs drand-derived
     ``unlock_ts`` shape as ``_tle_gate``'s fallback — not exploitable today
@@ -315,7 +327,7 @@ def check_decrypt_time(tle_bin: str, cask_path: str) -> bool:
     print(f"  Will be available at: {unlock_dt.strftime('%Y-%m-%d %H:%M:%S UTC')}")
     print(f"  ({remaining} from now)")
     print()
-    print("  Wait for the timelock to expire, then run uncask again.")
+    print("  Wait for the timelock to expire, then retry.")
     print()
     return False
 
@@ -326,7 +338,10 @@ def get_remaining_tle_time(tle_bin: str, cask_path: str) -> int:
 
     r = subprocess.run(
         [tle_bin, "-d", "-o", "/dev/null", cask_path],
-        capture_output=True, text=True, timeout=int("{{ .Env.TLE_TIMEOUT }}"), check=False
+        capture_output=True,
+        text=True,
+        timeout=int("{{ .Env.TLE_TIMEOUT }}"),
+        check=False,
     )
 
     if r.returncode == 0:
@@ -341,7 +356,9 @@ def get_remaining_tle_time(tle_bin: str, cask_path: str) -> int:
     if not DRAND_CACHE and not _load_drand_cache():
         meta = _load_cask_metadata()
         if meta is None:
-            raise CaskError("Cannot determine remaining TLE time (drand unreachable, no metadata)")
+            raise CaskError(
+                "Cannot determine remaining TLE time (drand unreachable, no metadata)"
+            )
         cask_ts = meta["cask_timestamp"]
         dur_str = meta["tle_duration"]
         dur_secs = parse_duration(dur_str)
@@ -501,8 +518,10 @@ def prompt_lock_duration(remaining: int) -> int:
             sys.exit(0)
         secs = parse_duration(raw)
         if secs > remaining:
-            sys.exit(f"Error: {format_duration(secs)} exceeds remaining " +
-                     f"TLE time ({remaining_label})")
+            sys.exit(
+                f"Error: {format_duration(secs)} exceeds remaining "
+                + f"TLE time ({remaining_label})"
+            )
         return secs
     if not choice:
         print("Aborted.")
@@ -547,15 +566,27 @@ def cask_credentials_file(
     cask_path: str,
     duration: str,
     *,
-    after_encrypt: Callable[[], None] | None = None,
+    before_encrypt: Callable[[], None] | None = None,
 ) -> None:
-    """Cask credentials: atomic encrypt -> verify -> optional hook -> shred ->
-    cleanup -> metadata. No gates or prompts inside — the caller owns the
-    preconditions (verified once at the boundary)."""
+    """Cask credentials: prepare plaintext -> validate -> encrypt -> shred ->
+    cleanup -> metadata. No prompts inside; the optional hook is what writes
+    the plaintext, so it must run before encryption reads it."""
     opslog.set_step("Cask credentials")
-    encrypt(tle_bin, cred_path, cask_path, duration)
-    if after_encrypt is not None:
-        after_encrypt()
+    ensure_cask_dirs()
+    try:
+        if before_encrypt is not None:
+            before_encrypt()
+        gate_cred_file(cred_path)
+        encrypt(tle_bin, cred_path, cask_path, duration)
+    except BaseException:
+        # The hook may have just written a live secret. Never leave it behind
+        # because preparation or encryption failed; a shred failure must not
+        # mask the original error.
+        try:
+            shred_file(cred_path)
+        except CaskError as e:
+            opslog.warn(f"could not shred plaintext after failure: {e}")
+        raise
     shred_file(cred_path)
     clear_clipboard(purge=True)
     wipe_history()
@@ -622,7 +653,9 @@ def encrypt(tle_bin: str, cred_path: str, cask_path: str, duration: str) -> None
                 check=False,
             )
         except subprocess.TimeoutExpired:
-            raise CaskError("tle encryption timed out after {{ .Env.TLE_TIMEOUT }} seconds") from None
+            raise CaskError(
+                "tle encryption timed out after {{ .Env.TLE_TIMEOUT }} seconds"
+            ) from None
 
         if r.returncode != 0:
             stderr_msg = r.stderr.strip() if r.stderr.strip() else "(no stderr)"

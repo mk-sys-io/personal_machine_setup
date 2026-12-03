@@ -304,7 +304,7 @@ These NOPASSWD rules survive because they're read-only or recovery-focused:
 - Immutable flag: `immutable.sh` (whitelist wrapper)
 - Clipboard: `wl-copy`, `clipse` (run as self)
 - Internet namespace: `netmgr namespace exec`
-- Ark CLI: `/usr/local/bin/ark`, `mcask`, `uncask`
+- Ark CLI: `/usr/local/bin/ark`
 - Power profiles: `powerprofilesctl set`
 
 ### Net Reduction
@@ -349,7 +349,7 @@ etc/ark/sudoers.d/10-diagnostics   # read-only: status, is-active, logs, dmesg, 
 etc/ark/sudoers.d/20-system        # reboot, poweroff, suspend
 etc/ark/sudoers.d/30-network       # NM/dnsmasq/nftables restart, ip link, rfkill
 etc/ark/sudoers.d/40-netmgr        # netmgr namespace, exec-grant, allowlist, status, search
-etc/ark/sudoers.d/50-ark           # ark, mcask, uncask, immutable.sh
+etc/ark/sudoers.d/50-ark           # ark, immutable.sh
 etc/ark/sudoers.d/60-misc          # powerprofilesctl, wl-copy/clipse (runas self), tools install
 ```
 
