@@ -18,7 +18,6 @@ import tempfile
 import time
 import urllib.request
 from collections.abc import Callable, Sequence
-from datetime import datetime, timezone
 from http.client import HTTPResponse
 from typing import NoReturn, TypedDict, cast
 
@@ -39,7 +38,6 @@ CASK_DIR: str = "{{ .Env.ARK_DATA_PATH }}/cask"  # casked files (root-owned)
 CASK_WORK_DIR: str = os.path.join(
     HOME_DIR, ".local", "share", "cask"
 )  # working dir (user-owned)
-MODE_FILE: str = "{{ .Env.ARK_DATA_PATH }}/mode"
 
 # ── Adapter PATH resolution ──────────────────────────────────────────────────
 # Ensure etc/ark/adapters/ is in PATH so cask flows find adapters by name.
@@ -106,33 +104,6 @@ _ = signal.signal(signal.SIGTERM, handle_signal)
 # ── Pre-flight gates ─────────────────────────────────────────────────────────
 
 
-def gate_network() -> None:
-    """Pre-flight network gates — delegates to netmgr.guards.check_prereqs().
-
-    Single source of truth for the DNS/TCP/TLE checks. Translates
-    NetworkError/PrereqError to CaskError so cask callers are unchanged.
-    """
-    from netmgr import guards
-
-    try:
-        guards.check_prereqs()
-    except (guards.NetworkError, guards.PrereqError) as e:
-        raise CaskError(str(e)) from None
-
-
-def gate_tle() -> str:
-    candidates: list[str] = [
-        "{{ .Env.TLE_PRIMARY_PATH }}",
-        "{{ .Env.TLE_FALLBACK_PATH }}",
-    ]
-    for path in candidates:
-        if os.path.isfile(path) and os.access(path, os.X_OK):
-            return path
-    raise CaskError(
-        "tle not found at {{ .Env.TLE_PRIMARY_PATH }} or {{ .Env.TLE_FALLBACK_PATH }}"
-    )
-
-
 def gate_cred_file(
     path: str, must_be_empty: bool = False, exists_msg: str | None = None
 ) -> None:
@@ -153,13 +124,6 @@ def gate_cred_file(
         )
     if not must_be_empty and size == 0:
         raise CaskError(f"{path} is empty")
-
-
-# ── Display ──────────────────────────────────────────────────────────────────
-
-
-def prompt_manual_copy(label: str = "password") -> None:
-    print(f"Select and copy the {label} above manually")
 
 
 # ── Browser data clear ──────────────────────────────────────────────────────
@@ -269,109 +233,6 @@ def _load_cask_metadata() -> CaskMetadata | None:
     return {"cask_timestamp": ts, "tle_duration": dur}
 
 
-def check_decrypt_time(tle_bin: str, cask_path: str) -> bool:
-    """Return True if the timelock has expired (decryption is allowed).
-
-    NOTE (fail-open): unlike ark's ``_tle_gate`` (fail-closed), the unknown
-    states below — tle failed with no drand round, or drand unreachable —
-    return True (treat as expired). This is a deliberate availability-over-
-    strictness trade for the user-facing cask tooling: on uncertainty
-    we let the user try and get a clear decrypt error, rather than a lockout.
-    The clock comparison below is the same ``time.time()`` vs drand-derived
-    ``unlock_ts`` shape as ``_tle_gate``'s fallback — not exploitable today
-    (no sudo in focused mode; decryption stays beacon-bound), see ark.py.
-    """
-    if not os.path.isfile(cask_path):
-        raise CaskError(f"Cask file not found: {cask_path}")
-
-    r = subprocess.run(
-        [tle_bin, "-d", "-o", "/dev/null", cask_path],
-        capture_output=True,
-        text=True,
-        timeout=int("{{ .Env.TLE_TIMEOUT }}"),
-        check=False,
-    )
-
-    if r.returncode == 0:
-        return True
-
-    match = re.search(r"round (\d+)", r.stderr)
-    if not match:
-        return True
-
-    round_num = int(match.group(1))
-
-    if not DRAND_CACHE and not _load_drand_cache():
-        return True
-
-    unlock_ts = DRAND_CACHE["genesis"] + (round_num - 1) * DRAND_CACHE["period"]
-    unlock_dt = datetime.fromtimestamp(unlock_ts, tz=timezone.utc)
-    now = datetime.now(timezone.utc)
-    delta = unlock_dt - now
-
-    days = delta.days
-    hours, rem = divmod(delta.seconds, 3600)
-    minutes, _ = divmod(rem, 60)
-    if days > 0:
-        remaining = f"{days} days, {hours} hours, {minutes} minutes"
-    elif hours > 0:
-        remaining = f"{hours} hours, {minutes} minutes"
-    else:
-        remaining = f"{minutes} minutes"
-
-    print()
-    print("============================================")
-    print("  Timelock has NOT expired yet")
-    print("============================================")
-    print()
-    print(f"  Will be available at: {unlock_dt.strftime('%Y-%m-%d %H:%M:%S UTC')}")
-    print(f"  ({remaining} from now)")
-    print()
-    print("  Wait for the timelock to expire, then retry.")
-    print()
-    return False
-
-
-def get_remaining_tle_time(tle_bin: str, cask_path: str) -> int:
-    if not os.path.isfile(cask_path):
-        raise CaskError(f"Cask file not found: {cask_path}")
-
-    r = subprocess.run(
-        [tle_bin, "-d", "-o", "/dev/null", cask_path],
-        capture_output=True,
-        text=True,
-        timeout=int("{{ .Env.TLE_TIMEOUT }}"),
-        check=False,
-    )
-
-    if r.returncode == 0:
-        raise CaskError("TLE has already expired")
-
-    match = re.search(r"round (\d+)", r.stderr)
-    if not match:
-        raise CaskError("Could not determine TLE round from tle output")
-
-    round_num = int(match.group(1))
-
-    if not DRAND_CACHE and not _load_drand_cache():
-        meta = _load_cask_metadata()
-        if meta is None:
-            raise CaskError(
-                "Cannot determine remaining TLE time (drand unreachable, no metadata)"
-            )
-        cask_ts = meta["cask_timestamp"]
-        dur_str = meta["tle_duration"]
-        dur_secs = parse_duration(dur_str)
-        elapsed = int(time.time()) - cask_ts
-        remaining = dur_secs - elapsed
-        return max(remaining, 0)
-
-    unlock_ts = DRAND_CACHE["genesis"] + (round_num - 1) * DRAND_CACHE["period"]
-    now = int(time.time())
-    remaining = unlock_ts - now
-    return max(remaining, 0)
-
-
 def store_cask_metadata(duration: str) -> None:
     meta: CaskMetadata = {"cask_timestamp": int(time.time()), "tle_duration": duration}
     path = os.path.join(CASK_DIR, "metadata.json")
@@ -388,28 +249,6 @@ def store_cask_metadata(duration: str) -> None:
 
 
 # ── Interactive prompts ──────────────────────────────────────────────────────
-
-
-def compute_expiry(duration: str) -> str:
-    human = (
-        duration.replace("m", " minutes").replace("h", " hours").replace("d", " days")
-    )
-    try:
-        r = subprocess.run(
-            ["date", "-u", "-d", f"+{human}", "+%Y-%m-%d %H:%M:%S UTC"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        if r.returncode == 0:
-            return r.stdout.strip()
-        opslog.warn(
-            f"date command failed (exit {r.returncode}) for duration '{duration}'",
-        )
-    except (subprocess.TimeoutExpired, OSError) as e:
-        opslog.warn(f"date command raised: {e}")
-    return "(unknown)"
 
 
 def prompt_duration() -> str:
@@ -481,80 +320,6 @@ def parse_duration(s: str) -> int:
         raise ValueError(f"Invalid duration: {s!r} (use e.g. 30m, 4h, 7d)")
     val, unit = int(match.group(1)), match.group(2)
     return val * {"m": 60, "h": 3600, "d": 86400}[unit]
-
-
-def prompt_lock_duration(remaining: int) -> int:
-    presets = [1800, 3600, 7200]
-    valid = [s for s in presets if s <= remaining]
-    options: dict[str, int] = {}
-    idx = 1
-    for s in valid:
-        options[str(idx)] = s
-        idx += 1
-    options[str(idx)] = remaining
-    remaining_label = format_duration(remaining)
-
-    print("Select lock duration:")
-    for k, s in options.items():
-        if s == remaining:
-            print(f"  {k}) Lock for remaining TLE time ({remaining_label})")
-        else:
-            print(f"  {k}) {format_duration(s)}")
-    print(f"  {idx + 1}) Custom (e.g. 30m, 4h)")
-
-    try:
-        choice = input().strip()
-    except (EOFError, KeyboardInterrupt):
-        print("\nAborted.")
-        sys.exit(0)
-
-    if choice in options:
-        return options[choice]
-    if choice == str(idx + 1):
-        try:
-            raw = input("Enter duration (e.g. 30m, 4h, 7d): ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print("\nAborted.")
-            sys.exit(0)
-        secs = parse_duration(raw)
-        if secs > remaining:
-            sys.exit(
-                f"Error: {format_duration(secs)} exceeds remaining "
-                + f"TLE time ({remaining_label})"
-            )
-        return secs
-    if not choice:
-        print("Aborted.")
-        sys.exit(0)
-    sys.exit("Error: invalid choice")
-
-
-def confirm(
-    label: str, cred_path: str, duration: str, expiry: str, items: list[str]
-) -> None:
-    print()
-    print("=============================================")
-    print(f"  You are about to cask the {label}.")
-    print("=============================================")
-    print()
-    print(f"  Timelock:     {duration}")
-    print(f"  Expires:      {expiry}")
-    print(f"  Credentials:  {cred_path}")
-    print()
-    print("  This will:")
-    for item in items:
-        print(f"    - {item}")
-    print()
-    try:
-        answer = input("Proceed? [y/N] ").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        print("\nCancelled.")
-        opslog.end_session(_signal_component, "CANCELLED")
-        sys.exit(0)
-    if answer not in ("y", "yes"):
-        print("Cancelled.")
-        opslog.end_session(_signal_component, "CANCELLED")
-        sys.exit(0)
 
 
 # ── Core recipe ──────────────────────────────────────────────────────────────

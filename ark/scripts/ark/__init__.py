@@ -16,8 +16,6 @@ import opslog
 ARK_DATA_DIR = "{{ .Env.ARK_DATA_PATH }}"
 TLE_TIMEOUT = 300
 STATE_FILE = f"{ARK_DATA_DIR}/state/enable.json"
-BASELINE_DIR = f"{ARK_DATA_DIR}/baselines"
-BASELINE_PKG_FILE = f"{BASELINE_DIR}/installed-packages.txt"
 
 # Gomplate markers — rendered from config.txt via gomplate-env at deploy.
 # (config.txt is committed and holds no secrets; secrets stay in Bitwarden).
@@ -50,15 +48,20 @@ atexit.register(_stop_keepalive.set)
 
 # ── Sudo gate helpers ─────────────────────────────────────────────────────────
 
+
 def deluser_sudo() -> bool:
     user = os.getenv("SUDO_USER") or os.getenv("USER")
     if user is None:
         sys.exit("Error: cannot determine current user")
-    result = subprocess.run(["groups", user], capture_output=True, text=True, check=False)
+    result = subprocess.run(
+        ["groups", user], capture_output=True, text=True, check=False
+    )
     if "sudo" not in result.stdout:
         return True
     subprocess.run(["deluser", user, "sudo"], check=False)
-    result = subprocess.run(["groups", user], capture_output=True, text=True, check=False)
+    result = subprocess.run(
+        ["groups", user], capture_output=True, text=True, check=False
+    )
     return "sudo" not in result.stdout
 
 
@@ -66,15 +69,20 @@ def adduser_sudo() -> bool:
     user = os.getenv("SUDO_USER") or os.getenv("USER")
     if user is None:
         sys.exit("Error: cannot determine current user")
-    result = subprocess.run(["groups", user], capture_output=True, text=True, check=False)
+    result = subprocess.run(
+        ["groups", user], capture_output=True, text=True, check=False
+    )
     if "sudo" in result.stdout:
         return True
     subprocess.run(["adduser", user, "sudo"], check=False)
-    result = subprocess.run(["groups", user], capture_output=True, text=True, check=False)
+    result = subprocess.run(
+        ["groups", user], capture_output=True, text=True, check=False
+    )
     return "sudo" in result.stdout
 
 
 # ── Shared helpers ────────────────────────────────────────────────────────────
+
 
 def _delete_state() -> None:
     try:

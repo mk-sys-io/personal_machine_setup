@@ -1,10 +1,11 @@
 """Subprocess helpers shared by netmgr modules.
 
-Absorbs run()/run_or_warn() from ark.py (see
+Absorbs run() from ark.py (see
 plans/ark-rework/networking-architecture-rework.md). Gomplate-templated:
 the constant is quoted and int()-wrapped so the raw source stays valid
 Python (parity with the cask_lib.py int-token pattern).
 """
+
 from __future__ import annotations
 
 import subprocess
@@ -38,13 +39,3 @@ def run(
             result.returncode, cmd, result.stdout, result.stderr
         )
     return result
-
-
-def run_or_warn(cmd: list[str], *, timeout: int | None = None) -> bool:
-    """Run a command, warn on failure instead of raising. Returns success bool."""
-    try:
-        run(cmd, timeout=timeout, check=False)
-        return True
-    except (subprocess.SubprocessError, OSError) as e:
-        opslog.warn("command failed (non-fatal): %s — %s", cmd, e)
-        return False

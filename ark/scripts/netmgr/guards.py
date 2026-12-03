@@ -31,6 +31,7 @@ class PrereqError(Exception):
 
 # ── Network checks ────────────────────────────────────────────────────────────
 
+
 def check_prereqs() -> str:
     """Verify DNS, TCP, TLE metadata, and the openssl/chpasswd tool gates.
 
@@ -54,8 +55,12 @@ def _check_dns_resolution(host: str, *, retries: int = 2, delay: int = 3) -> Non
             return
         except (subprocess.SubprocessError, OSError):
             if attempt < retries - 1:
-                opslog.info("DNS check failed (attempt %d/%d), retrying in %ds",
-                            attempt + 1, retries, delay)
+                opslog.info(
+                    "DNS check failed (attempt %d/%d), retrying in %ds",
+                    attempt + 1,
+                    retries,
+                    delay,
+                )
                 time.sleep(delay)
     raise NetworkError(f"cannot resolve {host} (DNS failed)")
 
@@ -78,6 +83,7 @@ def _check_tle_metadata(tle_bin: str) -> None:
 
 
 # ── File/prerequisite checks ──────────────────────────────────────────────────
+
 
 def check_ark_data_dir() -> None:
     data = Path(ARK_DATA)
@@ -112,8 +118,7 @@ def check_blocklist_dnsmasq() -> None:
     path = Path(ARK_DATA) / "domains" / "focused" / "blocklist.dnsmasq.conf"
     if not path.is_file():
         raise PrereqError(
-            f"blocklist.dnsmasq.conf not found: {path}\n"
-            "  Run: netmgr generate"
+            f"blocklist.dnsmasq.conf not found: {path}\n  Run: netmgr generate"
         )
 
 
@@ -133,18 +138,47 @@ def audit_package_managers() -> None:
 # ── VPN Artifact Gate ─────────────────────────────────────────────────────────
 
 VPN_PACKAGES: set[str] = {
-    "wireguard-tools", "openvpn", "network-manager-openvpn",
-    "strongswan", "openconnect", "vpnc", "pptp-linux", "xl2tpd",
-    "tailscale", "nordvpn", "mullvad-vpn", "protonvpn", "expressvpn",
-    "windscribe", "surfshark", "cyberghost", "ipvanish",
-    "privateinternetaccess", "proton-vpn", "tunnelbear",
+    "wireguard-tools",
+    "openvpn",
+    "network-manager-openvpn",
+    "strongswan",
+    "openconnect",
+    "vpnc",
+    "pptp-linux",
+    "xl2tpd",
+    "tailscale",
+    "nordvpn",
+    "mullvad-vpn",
+    "protonvpn",
+    "expressvpn",
+    "windscribe",
+    "surfshark",
+    "cyberghost",
+    "ipvanish",
+    "privateinternetaccess",
+    "proton-vpn",
+    "tunnelbear",
 }
 
 VPN_BINARIES: set[str] = {
-    "wg", "wg-quick", "openvpn", "openconnect",
-    "tailscale", "tailscaled", "ss-local", "sing-box",
-    "xray", "v2ray", "v2raya", "hysteria", "gost",
-    "trojan", "trojan-go", "naive", "tor", "torsocks",
+    "wg",
+    "wg-quick",
+    "openvpn",
+    "openconnect",
+    "tailscale",
+    "tailscaled",
+    "ss-local",
+    "sing-box",
+    "xray",
+    "v2ray",
+    "v2raya",
+    "hysteria",
+    "gost",
+    "trojan",
+    "trojan-go",
+    "naive",
+    "tor",
+    "torsocks",
 }
 
 VPN_UNITS_RE = re.compile(
@@ -153,9 +187,7 @@ VPN_UNITS_RE = re.compile(
 
 VPN_FILE_RE = re.compile(r"(vpn|wireguard|openvpn)", re.IGNORECASE)
 
-USER_BIN_DIRS = [
-    Path.home() / d for d in (".local/bin", "go/bin", ".cargo/bin", "bin")
-]
+USER_BIN_DIRS = [Path.home() / d for d in (".local/bin", "go/bin", ".cargo/bin", "bin")]
 
 _DPKG_QUERY = ["dpkg-query", "-W", "-f", chr(36) + "{Package}\n"]
 
@@ -168,7 +200,9 @@ def audit_vpn_evidence() -> None:
     try:
         result = subprocess.run(
             _DPKG_QUERY,
-            capture_output=True, text=True, timeout=10,
+            capture_output=True,
+            text=True,
+            timeout=10,
         )
         installed = set(result.stdout.splitlines())
         hits = installed & VPN_PACKAGES
@@ -190,7 +224,9 @@ def audit_vpn_evidence() -> None:
     try:
         result = subprocess.run(
             ["systemctl", "list-unit-files", "--type=service", "--no-legend"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True,
+            text=True,
+            timeout=10,
         )
         for line in result.stdout.splitlines():
             unit = line.split()[0]
@@ -220,6 +256,7 @@ def audit_vpn_evidence() -> None:
 
 # ── Active Tunnel Gate ───────────────────────────────────────────────────────
 
+
 def audit_active_tunnels() -> None:
     """Gate: refuse ark enable if tun/tap/wg interfaces are active."""
     found: list[str] = []
@@ -235,7 +272,9 @@ def audit_active_tunnels() -> None:
     try:
         result = subprocess.run(
             ["ip", "-d", "-j", "link", "show", "type", "wireguard"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True,
+            text=True,
+            timeout=10,
         )
         if result.returncode == 0 and result.stdout.strip() not in ("", "[]"):
             for link in json.loads(result.stdout):
@@ -258,12 +297,15 @@ def audit_active_tunnels() -> None:
 _BASELINE_DIR = Path(ARK_DATA) / "baselines"
 _BASELINE_PKG_FILE = _BASELINE_DIR / "installed-packages.txt"
 
+
 def capture_package_baseline() -> None:
     """Snapshot current dpkg state as the drift baseline."""
     try:
         result = subprocess.run(
             _DPKG_QUERY,
-            capture_output=True, text=True, timeout=15,
+            capture_output=True,
+            text=True,
+            timeout=15,
         )
         packages = sorted(result.stdout.splitlines())
     except (subprocess.SubprocessError, FileNotFoundError):
@@ -285,7 +327,9 @@ def audit_package_manifest_drift() -> None:
         baseline = set(_BASELINE_PKG_FILE.read_text().splitlines())
         result = subprocess.run(
             _DPKG_QUERY,
-            capture_output=True, text=True, timeout=15,
+            capture_output=True,
+            text=True,
+            timeout=15,
         )
         current = set(result.stdout.splitlines())
     except (subprocess.SubprocessError, FileNotFoundError, OSError):
@@ -317,7 +361,9 @@ def check_allowlist_nonempty() -> None:
         path = locked_dir / name
         if path.exists() and _count_domains(path) > 0:
             return
-    raise PrereqError("allowlist is empty — add domains to infra.txt/base.txt/session.txt")
+    raise PrereqError(
+        "allowlist is empty — add domains to infra.txt/base.txt/session.txt"
+    )
 
 
 def find_tle() -> str:
@@ -332,21 +378,10 @@ def find_tle() -> str:
 
 # ── Tool checks ───────────────────────────────────────────────────────────────
 
+
 def require_root() -> None:
     if os.geteuid() != 0:
         raise PrereqError("must run as root")
-
-
-def require_chattr() -> None:
-    if not shutil.which("chattr"):
-        raise PrereqError("chattr not found")
-
-
-def require_polars() -> None:
-    try:
-        import polars  # noqa: F401
-    except ImportError:
-        raise PrereqError("polars not installed: pip install polars") from None
 
 
 def require_openssl() -> None:
