@@ -8,6 +8,7 @@ the allowlist is the gate, and `_validate_command` in namespace.py enforces it.
 Gomplate-templated: the constants are quoted so the raw source stays valid
 Python (parity with the netmgr module pattern).
 """
+
 from __future__ import annotations
 
 import os
@@ -27,7 +28,6 @@ INET_NAME = "inet"
 INET_SHIM = '#!/usr/bin/env bash\nif [ "$1" = "--ark-logs" ]; then\n    echo ~/.local/logs/netmgr.log\n    exit 0\nfi\nexec /usr/local/bin/netmgr namespace run "$@"\n'
 THIN_SHIM_SHEBANG = "#!/usr/bin/env bash"
 THIN_SHIM_MARKER = "# netmgr thin shim"
-THIN_SHIM_MARKER_LEGACY = 'exec inet "'
 CANONICAL_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 
@@ -49,6 +49,7 @@ class Grant:
 
 
 # ── Grant reading ─────────────────────────────────────────────────────────────
+
 
 def read_grants() -> list[Grant]:
     """Parse the deployed allowlist (`path` lines) into Grant objects."""
@@ -74,6 +75,7 @@ def read_grants() -> list[Grant]:
 
 
 # ── Binary resolution ─────────────────────────────────────────────────────────
+
 
 def resolve_binary(name_or_path: str) -> str:
     """Resolve a binary NAME or full path to its realpath.
@@ -101,6 +103,7 @@ def resolve_binary(name_or_path: str) -> str:
 
 # ── Rendering ─────────────────────────────────────────────────────────────────
 
+
 def render_thin(realpath: str) -> str:
     """Thin shim body — route through inet, fall back to the raw binary only
     when inet could not launch at all.
@@ -121,7 +124,7 @@ def render_thin(realpath: str) -> str:
         "#!/usr/bin/env bash\n"
         "# netmgr thin shim\n"
         'if [ "$1" = "--ark-logs" ]; then\n'
-        '    echo ~/.local/logs/netmgr.log\n'
+        "    echo ~/.local/logs/netmgr.log\n"
         "    exit 0\n"
         "fi\n"
         f'_mode="$(sed -n 1p {MODE_FILE} 2>/dev/null)"\n'
@@ -137,6 +140,7 @@ def render_thin(realpath: str) -> str:
 
 
 # ── Deploy ────────────────────────────────────────────────────────────────────
+
 
 def deploy() -> None:
     """Rebuild thin shims + inet, drop stale shims.
@@ -180,9 +184,7 @@ def _remove_stale_shims(current: set[str]) -> None:
 def _is_our_thin_shim(path: Path) -> bool:
     """True when the file's head matches our generated thin-shim shape.
 
-    Matches both the current marker (line 2 = `# netmgr thin shim`) and the
-    legacy `exec inet "` shape so shims generated before the fallback change
-    are still swept on the first post-change deploy.
+    Matches the current marker (line 2 = `# netmgr thin shim`).
     """
     try:
         with path.open() as f:
@@ -190,7 +192,4 @@ def _is_our_thin_shim(path: Path) -> bool:
             second = f.readline().rstrip("\n")
     except (OSError, UnicodeDecodeError):
         return False
-    return first == THIN_SHIM_SHEBANG and (
-        second.startswith(THIN_SHIM_MARKER)
-        or second.startswith(THIN_SHIM_MARKER_LEGACY)
-    )
+    return first == THIN_SHIM_SHEBANG and (second.startswith(THIN_SHIM_MARKER))

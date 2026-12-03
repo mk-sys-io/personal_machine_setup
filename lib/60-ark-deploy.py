@@ -4,8 +4,7 @@ successor of lib/60-ark.sh, archived at plans/archive/60-ark.sh).
 
 Ports check_retired_paths → backup_existing → deploy_adapters →
 deploy_ark_scripts → deploy_ark_domains → deploy_nftables → deploy_polkit
-→ deploy_resolv → deploy_systemd → deploy_sysctl → deploy_bin_scripts →
-deploy_ark → deploy_ark_perms → deploy_timeshift (plans/archive/60-ark.sh:622-644
+→ deploy_resolv → deploy_systemd → deploy_sysctl → deploy_ark → deploy_ark_perms → deploy_timeshift (plans/archive/60-ark.sh:622-644
 relative order). Rendered-policy + live-actuation steps (deploy_sudoers,
 subst_templates, deploy_system_dns, deploy_blocklist, deploy_browser_
 policies, validate_configs, reload_services) live in 61-ark-policy.py.
@@ -258,18 +257,6 @@ def deploy_sysctl() -> bool:
     return changed
 
 
-def deploy_bin_scripts(bin_path: str) -> bool:
-    """Remove retired bins. True if a bin changed."""
-    log_step("Deploying bin scripts")
-    changed = False
-    run_priv("rm", "-f", f"{bin_path}/cask-mobile")
-    run_priv("rm", "-f", f"{bin_path}/lockdown")
-    # One-time: remove the pre-rename polkit filename (renamed 99-ark-polkit).
-    run_priv("rm", "-f", "/etc/polkit-1/rules.d/99-internet-lockdown.rules")
-    log_ok(f"Bin scripts deployed to {bin_path}")
-    return changed
-
-
 def deploy_ark(bin_path: str) -> bool:
     """Deploy ark CLI + netmgr entry points. Returns True if changed."""
     log_step("Deploying ark tools")
@@ -285,8 +272,8 @@ def deploy_ark(bin_path: str) -> bool:
 def deploy_ark_perms(data_path: str) -> bool:
     """Harden ark data dirs + immutable flags (fail-closed).
 
-    Returns True only for one-time transitions (mode bootstrap, seal→cask
-    migration) — routine enforcement is noise, not change.
+    Returns True only for one-time transitions (mode bootstrap) — routine
+    enforcement is noise, not change.
     """
     log_step("Setting ark permissions")
     changed = False
@@ -304,24 +291,6 @@ def deploy_ark_perms(data_path: str) -> bool:
             "-c",
             f"printf 'unrestricted\\n' | tee {shlex.quote(data_path + '/mode')} >/dev/null",
         )
-        changed = True
-    # Migration: old seal dir → cask (S9). One-time — runs only while /opt/ark/seal exists.
-    if priv_exists("-d", f"{data_path}/seal") and not priv_exists(
-        "-e", f"{data_path}/cask"
-    ):
-        run_priv(
-            "chattr",
-            "-i",
-            f"{data_path}/seal/system.sealed",
-            f"{data_path}/seal/metadata.json",
-        )
-        _run_fatal("mv", f"{data_path}/seal", f"{data_path}/cask")
-        # Rename casked files to the new-world names (inside the one-time guard).
-        if priv_exists("-f", f"{data_path}/cask/system.sealed"):
-            _run_fatal(
-                "mv", f"{data_path}/cask/system.sealed", f"{data_path}/cask/system.cask"
-            )
-        log(f"Migrated {data_path}/seal → {data_path}/cask")
         changed = True
     run_priv("chattr", "-i", f"{data_path}/cask/system.cask")
     _run_fatal("chown", "-R", "root:root", data_path)
@@ -542,7 +511,6 @@ def main(argv: list[str]) -> int:
         changed |= deploy_resolv()
         changed |= deploy_systemd()
         changed |= deploy_sysctl()
-        changed |= deploy_bin_scripts(bin_path)
         changed |= deploy_ark(bin_path)
         changed |= deploy_ark_perms(data_path)
         changed |= deploy_timeshift(data_path, helpers_dir)

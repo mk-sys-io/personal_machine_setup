@@ -69,7 +69,6 @@ def _build_config(mode: str) -> str:
         # resolve every non-allowlisted domain and the dnsmasq_local query would
         # be meaningless. Only per-domain server=/domain/ rules from the
         # allowlist files appear here.
-        _cleanup_stale()
         allowlist = _build_allowlist()
         deny = _build_deny()
         return "\n".join(shared + allowlist + deny) + "\n"
@@ -113,16 +112,6 @@ def _build_deny() -> list[str]:
     """
     src = Path(ARK_DATA) / "domains" / "locked" / "deny.txt"
     return [f"address=/{domain}/" for domain in _parse_domains(src)]
-
-
-def _cleanup_stale() -> None:
-    """Remove legacy 00-initial.conf / 99-allowlist.conf written by the old
-    generator — superseded by one file."""
-    for stale in ("00-initial.conf", "99-allowlist.conf"):
-        p = Path("/etc/dnsmasq.d") / stale
-        if p.exists():
-            p.unlink()
-            opslog.info("removed stale %s", p)
 
 
 def _restart() -> None:

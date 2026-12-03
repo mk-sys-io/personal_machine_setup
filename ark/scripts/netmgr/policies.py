@@ -44,9 +44,12 @@ def _chromium_browser(
         "cache_dir": cache_dir,
         "profile_glob": "Default",
         "cleanup_files": [
-            "Cookies", "Cookies-journal",
-            "History", "History-journal",
-            "Login Data", "Login Data-journal",
+            "Cookies",
+            "Cookies-journal",
+            "History",
+            "History-journal",
+            "Login Data",
+            "Login Data-journal",
         ],
     }
 
@@ -111,8 +114,7 @@ def deploy_if_needed() -> None:
     still_broken = verify()
     if still_broken:
         raise RuntimeError(
-            "browser policies still broken after redeploy: "
-            + ", ".join(still_broken)
+            "browser policies still broken after redeploy: " + ", ".join(still_broken)
         )
 
 
@@ -160,7 +162,9 @@ def _generate_bookmarks() -> None:
         _write_chromium_bookmarks(str(browser["live_policy"]), bookmarks)
 
 
-def _write_chromium_bookmarks(policy_path: str, bookmarks: list[dict[str, str]]) -> None:
+def _write_chromium_bookmarks(
+    policy_path: str, bookmarks: list[dict[str, str]]
+) -> None:
     """Write ManagedBookmarks to a Chromium-family bookmarks.json."""
     policy = {"ManagedBookmarks": bookmarks}
     dest = Path(policy_path).parent / "bookmarks.json"
@@ -173,14 +177,9 @@ def _write_chromium_bookmarks(policy_path: str, bookmarks: list[dict[str, str]])
 
 
 def _fix_permissions() -> None:
-    """Remove legacy kiosk_policy.json and normalize modes on the /etc policy
-    trees (recursive 755/644, parity with the old generator)."""
+    """Normalize modes on the /etc policy trees (recursive 755/644)."""
     for _name, browser in BROWSERS.items():
         base = Path(str(browser["fix_permissions_path"]))
-        legacy = base / "policies" / "managed" / "kiosk_policy.json"
-        if legacy.exists():
-            legacy.unlink()
-            opslog.info("removed legacy %s", legacy)
         if not base.is_dir():
             continue
         for p in base.rglob("*"):
