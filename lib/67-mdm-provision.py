@@ -163,6 +163,9 @@ STATE_DIR = Path.home() / ".local" / "state" / "mdm"
 REQUIRED_PKGS = ("android-sdk-platform-tools",)
 
 AGENT_PKG = "com.hmdm.launcher"
+# Linked apps that are infrastructure, not policy apps: the agent is the DPC
+# and main application, so its configuration link must survive the prune.
+BASELINE_LINKS = frozenset({AGENT_PKG})
 RECEIVER = f"{AGENT_PKG}/.AdminReceiver"
 INIT_JSON_ON_DEVICE = (
     "/storage/emulated/0/Android/data/com.hmdm.launcher/files/init.json"
@@ -1969,6 +1972,12 @@ def _link_id(
 def _plan_sync(policy: dict, catalog: list[dict], live_apps: list[dict]) -> dict:
     catalog_by_pkg = {a["pkg"]: a for a in catalog if a.get("pkg")}
     live = {a["pkg"]: a for a in live_apps if a.get("selected") and a.get("pkg")}
+    allowed = {entry["pkg"] for entry in policy["apps"]} | BASELINE_LINKS
+    unlink = [
+        {"pkg": pkg, "application_id": int(item["id"])}
+        for pkg, item in live.items()
+        if pkg not in allowed
+    ]
     create_apps: list[dict] = []
     link: list[dict] = []
     update: list[dict] = []
@@ -2015,6 +2024,7 @@ def _plan_sync(policy: dict, catalog: list[dict], live_apps: list[dict]) -> dict
         "link": link,
         "update": update,
         "unchanged": unchanged,
+        "unlink": unlink,
     }
 
 
@@ -2118,6 +2128,37 @@ def _apply_links(base_url: str, token: str, config_id: int, plan: dict) -> list[
             continue
         post_link(entry, link_id)
 
+    # Unlink = delete the configurationapplications row (action 0 with a
+    # non-null link id). The app stays installed; only its config link goes.
+    for entry in plan.get("unlink", []):
+        link_id = _link_id(base_url, token, entry["application_id"], config_id)
+        if link_id is None:
+            messages.append(f"cannot unlink {entry['pkg']}: link id not found")
+            continue
+        code, parsed = _http_json(
+            f"{base_url}/rest/private/applications/configurations",
+            "POST",
+            body={
+                "applicationId": entry["application_id"],
+                "configurations": [
+                    {
+                        "id": link_id,
+                        "applicationId": entry["application_id"],
+                        "configurationId": config_id,
+                        "action": 0,
+                        "notify": True,
+                    }
+                ],
+            },
+            token=token,
+        )
+        if not 200 <= code < 300:
+            raise RuntimeError(
+                f"unlink {entry['pkg']} failed — {_server_error(code, parsed)}"
+            )
+        _envelope_data(parsed)  # HTTP 200 can still hide an envelope ERROR
+        messages.append(f"unlinked {entry['pkg']}")
+
     return messages
 
 
@@ -2167,7 +2208,7 @@ def sync_policy(base_url: str, token: str, config_name: str) -> tuple[int, list[
         print(
             f"policy plan: create={len(plan['create_apps'])} "
             f"link={len(plan['link'])} update={len(plan['update'])} "
-            f"unchanged={len(plan['unchanged'])}",
+            f"unchanged={len(plan['unchanged'])} unlink={len(plan['unlink'])}",
             file=sys.stderr,
         )
         messages.extend(_apply_links(base_url, token, config_id, plan))
@@ -2187,6 +2228,11 @@ def sync_policy(base_url: str, token: str, config_name: str) -> tuple[int, list[
                 app.get("action", 1)
             ):
                 messages.append(f"verify: {pkg} not linked correctly")
+        extras = sorted(
+            set(selected) - {entry["pkg"] for entry in policy["apps"]} - BASELINE_LINKS
+        )
+        if extras:
+            messages.append("verify: unexpected linked apps: " + ",".join(extras[:10]))
         if (
             not isinstance(config2, dict)
             or config2.get("restrictions") != policy["restrictions"]
