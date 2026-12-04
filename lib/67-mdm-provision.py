@@ -1153,6 +1153,53 @@ POLL_S = 120
 POLL_CEILING_S = 3600
 
 
+def _normalize_component(value: str) -> str:
+    """Expand the `.Class` shorthand so ComponentInfo spellings compare equal."""
+    value = value.strip()
+    pkg, sep, cls = value.partition("/")
+    if not sep:
+        return value
+    if cls.startswith("."):
+        cls = pkg + cls
+    return f"{pkg}/{cls}"
+
+
+def _owner_restrictions(out: str) -> set[str]:
+    """Names in the Device Owner `userRestrictions:` block of dumpsys output.
+
+    `dumpsys device_policy` prints a bare list (one name per line), not
+    `name: true` pairs, and the list ends at the next `key=` line.
+    """
+    owner = out.find("Device Owner:")
+    if owner < 0:
+        return set()
+    names: set[str] = set()
+    in_block = False
+    block_indent = 0
+    for line in out[owner:].splitlines():
+        stripped = line.strip()
+        if not in_block:
+            if stripped.startswith("userRestrictions:"):
+                in_block = True
+                block_indent = len(line) - len(line.lstrip())
+            continue
+        if not stripped:
+            continue
+        indent = len(line) - len(line.lstrip())
+        if indent <= block_indent or "=" in stripped:
+            break
+        if not re.fullmatch(r"[a-z_]+", stripped):
+            break
+        names.add(stripped)
+    return names
+
+
+def _extra_detail(label: str, pkgs: list[str]) -> str:
+    shown = ",".join(pkgs[:10])
+    more = f" (+{len(pkgs) - 10} more)" if len(pkgs) > 10 else ""
+    return f"{label} ({len(pkgs)}): {shown}{more}"
+
+
 def _pg_port() -> int:
     if str(REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(REPO_ROOT))
@@ -1487,12 +1534,12 @@ def run_preflight() -> int:
                     False,
                     f"action mismatch for {pkg}: policy {policy_action} server {server_action}",
                 )
-        for pkg in sorted(sql_map):
-            if pkg not in allowed:
-                return False, f"unexpected linked app: {pkg}"
-        for pkg in sorted(payload_apps):
-            if pkg not in allowed:
-                return False, f"unexpected app in payload: {pkg}"
+        extra_sql = sorted(pkg for pkg in sql_map if pkg not in allowed)
+        if extra_sql:
+            return False, _extra_detail("unexpected linked apps", extra_sql)
+        extra_payload = sorted(pkg for pkg in payload_apps if pkg not in allowed)
+        if extra_payload:
+            return False, _extra_detail("unexpected apps in payload", extra_payload)
         return True, f"{len(policy_apps)} apps linked"
 
     def gate_adb_serial() -> tuple[bool, str]:
@@ -1507,9 +1554,10 @@ def run_preflight() -> int:
         out = _user_adb(user, "shell", "dumpsys", "device_policy").stdout
         m = re.search(r"Device Owner:\s*\n\s*admin=ComponentInfo\{([^}]+)\}", out)
         if m:
-            if m.group(1) == GATE_OWNER:
+            found = m.group(1)
+            if _normalize_component(found) == _normalize_component(GATE_OWNER):
                 return True, f"device owner {GATE_OWNER}"
-            return False, f"device owner is '{m.group(1)}', expected {GATE_OWNER}"
+            return False, f"device owner is '{found}', expected {GATE_OWNER}"
         return False, "no device owner reported"
 
     def gate_user_restrictions() -> tuple[bool, str]:
@@ -1518,13 +1566,10 @@ def run_preflight() -> int:
         out = _user_adb(user, "shell", "dumpsys", "device_policy").stdout
         if not out.strip():
             return False, "cannot parse user restrictions from dumpsys device_policy"
-        missing = [
-            name
-            for name in sorted(policy_restrictions)
-            if not re.search(
-                r"^\s*" + re.escape(name) + r":\s*true\s*$", out, re.MULTILINE
-            )
-        ]
+        applied = _owner_restrictions(out)
+        if not applied:
+            return False, "cannot parse user restrictions from dumpsys device_policy"
+        missing = sorted(policy_restrictions - applied)
         if missing:
             return False, "missing on device: " + ",".join(missing)
         return True, f"{len(policy_restrictions)} user restrictions applied"
@@ -1595,7 +1640,9 @@ def run_preflight() -> int:
         _gate_line("last-update", "SKIP", f"blocked by {failed}")
 
     _gate_line(
-        "vendor-xos", "UNVERIFIED", "vendor/XOS enforcement is not checkable (D13)"
+        "vendor-enforcement",
+        "UNVERIFIED",
+        "OEM/vendor enforcement is not checkable (D13)",
     )
     _result(
         "OK" if ok else "FAIL",
