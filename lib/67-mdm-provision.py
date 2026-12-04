@@ -57,6 +57,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import pwd
 import re
 import socket
 import subprocess
@@ -119,6 +120,7 @@ _ALLOWED_FLAGS = {
     "-h",
     "--help",
     "--verify",
+    "--preflight",
     "--enroll",
     "--capture",
     "--dry-run",
@@ -130,6 +132,7 @@ _ALLOWED_FLAGS = {
 
 _ACTION_FLAGS = (
     "--verify",
+    "--preflight",
     "--enroll",
     "--capture",
     "--ensure-device",
@@ -1144,6 +1147,464 @@ def converged() -> tuple[bool, list[str]]:
     return ok, msgs
 
 
+# ── lockdown preflight gates (Ark enable; decisions 6/13) ───────────────────
+GATE_OWNER = "com.hmdm.launcher/.AdminReceiver"
+POLL_S = 120
+POLL_CEILING_S = 3600
+
+
+def _pg_port() -> int:
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from install import load_env  # noqa: E402
+
+    raw = (load_env().get("PG_NATIVE_PORT") or "").strip()
+    if not raw:
+        raise RuntimeError("PG_NATIVE_PORT missing or empty in config.txt")
+    try:
+        port = int(raw)
+    except ValueError:
+        raise RuntimeError(f"PG_NATIVE_PORT is not an integer: {raw!r}") from None
+    if port < 1 or port > 65535:
+        raise RuntimeError(f"PG_NATIVE_PORT out of range 1..65535: {port}")
+    return port
+
+
+def _sql_quote(value: str) -> str:
+    return value.replace("'", "''")
+
+
+def _psql(sql: str) -> list[str]:
+    argv = [
+        "sudo",
+        "-n",
+        "-u",
+        "postgres",
+        "psql",
+        "-X",
+        "-p",
+        str(_pg_port()),
+        "-d",
+        "hmdm",
+        "-tAc",
+        sql,
+    ]
+    try:
+        cp = subprocess.run(argv, capture_output=True, text=True, check=False)
+    except OSError as e:
+        raise RuntimeError(f"cannot run psql: {e}") from e
+    if cp.returncode != 0:
+        raise RuntimeError(
+            (cp.stderr or cp.stdout).strip() or f"psql rc={cp.returncode}"
+        )
+    return [line for line in cp.stdout.splitlines() if line.strip()]
+
+
+def _user_adb(
+    username: str, *args: str, timeout: int = 60
+) -> subprocess.CompletedProcess[str]:
+    try:
+        pw = pwd.getpwnam(username)
+    except KeyError as e:
+        raise RuntimeError(f"no such user: {username}") from e
+    argv = [
+        "sudo",
+        "-n",
+        "-u",
+        username,
+        "env",
+        f"HOME={pw.pw_dir}",
+        f"XDG_RUNTIME_DIR=/run/user/{pw.pw_uid}",
+        f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{pw.pw_uid}/bus",
+        "adb",
+        *args,
+    ]
+    try:
+        return subprocess.run(
+            argv, capture_output=True, text=True, check=False, timeout=timeout
+        )
+    except OSError as e:
+        raise RuntimeError(f"cannot run adb as {username}: {e}") from e
+
+
+def _phone_serial(username: str) -> str:
+    cp = _user_adb(username, "devices")
+    lines = [ln for ln in (cp.stdout or "").splitlines() if ln.strip()]
+    rows = lines[1:]  # skip the "List of devices attached" header
+    serials = [row.split("\t")[0].strip() for row in rows]
+    if not serials:
+        raise RuntimeError(
+            "no device attached — attach the phone over USB, unlock it, "
+            "accept the debugging prompt"
+        )
+    if len(serials) > 1:
+        raise RuntimeError("multiple devices attached — attach exactly one")
+    serial = serials[0]
+    parts = rows[0].split("\t")
+    state = parts[1].strip() if len(parts) > 1 else ""
+    if state == "unauthorized":
+        raise RuntimeError(
+            "device unauthorized — unlock the phone and accept the RSA debugging prompt"
+        )
+    if state != "device":
+        raise RuntimeError(f"device {serial} is in state {state!r}, not 'device'")
+    return serial
+
+
+def _wait_lastupdate(
+    device_id: str,
+    baseline: int,
+    *,
+    poll: int = POLL_S,
+    ceiling: int = POLL_CEILING_S,
+    sleep=time.sleep,
+    clock=time.monotonic,
+) -> tuple[bool, str]:
+    sql = (
+        "SELECT lastupdate FROM devices WHERE number = '" + _sql_quote(device_id) + "'"
+    )
+    deadline = clock() + ceiling
+    last = baseline
+    while clock() < deadline:
+        try:
+            rows = _psql(sql)
+        except Exception as exc:  # psql error mid-wait
+            return (False, str(exc))
+        if rows:
+            raw = (rows[0] or "0").strip() or "0"
+            try:
+                value = int(raw)
+            except ValueError:
+                return (False, f"lastupdate is not an integer: {raw!r}")
+            if value > last:
+                return (True, f"advanced {last} -> {value}")
+            last = max(last, value)
+        print(
+            f"preflight: waiting for lastupdate on {device_id} to advance past {baseline}",
+            file=sys.stderr,
+        )
+        sleep(poll)
+    return (
+        False,
+        f"lastUpdate did not advance in {ceiling}s — fix the channel before locking down; "
+        "no mutation has been made",
+    )
+
+
+def _gate_line(name: str, status: str, detail: str) -> None:
+    print(f"GATE {name:<20} {status:<10} {detail}")
+
+
+def run_preflight() -> int:
+    if os.geteuid() != 0:
+        print("--preflight must run as root (sudo)", file=sys.stderr)
+        return 1
+    user = (os.environ.get("SUDO_USER") or "").strip()
+    if not user:
+        print(
+            "--preflight needs SUDO_USER — run it via sudo from your user",
+            file=sys.stderr,
+        )
+        return 1
+
+    ok = True
+    failed = ""
+
+    device_id = ""
+    config_name = ""
+    config_id = ""
+    info = {}
+    payload = {}
+    policy = {}
+    policy_restrictions: set[str] = set()
+    policy_apps: set[str] = set()
+
+    def run_gate(name: str, fn) -> bool:
+        nonlocal ok, failed
+        try:
+            passed, detail = fn()
+        except Exception as exc:
+            passed, detail = False, str(exc)
+        _gate_line(name, "OK" if passed else "FAIL", detail)
+        if not passed:
+            ok = False
+            if not failed:
+                failed = name
+        return passed
+
+    def gate_config() -> tuple[bool, str]:
+        nonlocal device_id, config_name, config_id
+        device_id, config_name = load_device_vars()
+        rows = _psql(
+            "SELECT id, name FROM configurations WHERE name = '"
+            + _sql_quote(config_name)
+            + "'"
+        )
+        if not rows:
+            return (
+                False,
+                f"no configuration named '{config_name}' — create it in the panel",
+            )
+        if len(rows) > 1:
+            return (
+                False,
+                f"{len(rows)} configurations named '{config_name}' — names must be unique",
+            )
+        config_id = rows[0].split("|")[0].strip()
+        return True, f"configuration '{config_name}' id {config_id}"
+
+    def gate_device_row() -> tuple[bool, str]:
+        nonlocal info
+        rows = _psql(
+            "SELECT configurationid, lastupdate, info FROM devices WHERE number = '"
+            + _sql_quote(device_id)
+            + "'"
+        )
+        if not rows:
+            return False, (
+                f"no devices row for '{device_id}' — run: "
+                "python3 lib/67-mdm-provision.py --ensure-device"
+            )
+        cols = rows[0].split("|", 2)
+        cfg_id = cols[0].strip() if cols else ""
+        info_raw = cols[2].strip() if len(cols) > 2 else ""
+        if cfg_id != config_id:
+            return False, f"device is on configuration {cfg_id}, expected {config_id}"
+        if not info_raw:
+            return False, (
+                "device has never synced (empty info) — open Headwind MDM on the phone and sync"
+            )
+        try:
+            info = json.loads(info_raw)
+        except json.JSONDecodeError as exc:
+            return False, f"devices.info is not valid JSON: {exc}"
+        if not isinstance(info, dict) or not info.get("serial"):
+            return False, "devices.info has no serial"
+        return True, f"device {device_id} on configuration {config_id}, synced"
+
+    def gate_payload() -> tuple[bool, str]:
+        nonlocal payload
+        code, parsed = _http_json(
+            f"{agent_url()}/rest/public/sync/configuration/{device_id}"
+        )
+        if code != 200:
+            return False, (
+                f"cannot read the sync payload ({_server_error(code, parsed)}) — run: "
+                "python3 lib/67-mdm-provision.py --ensure-channel"
+            )
+        try:
+            payload = _envelope_data(parsed)
+        except RuntimeError as exc:
+            return False, (
+                f"cannot read the sync payload ({exc}) — run: "
+                "python3 lib/67-mdm-provision.py --ensure-channel"
+            )
+        if (
+            not isinstance(payload, dict)
+            or not isinstance(payload.get("restrictions"), str)
+            or not isinstance(payload.get("applications"), list)
+        ):
+            return False, "payload has no restrictions/applications"
+        return True, f"payload read ({len(payload.get('applications') or [])} apps)"
+
+    def gate_restrictions() -> tuple[bool, str]:
+        nonlocal policy, policy_restrictions
+        policy = _load_policy() or {}
+        policy_restrictions = {
+            r.strip()
+            for r in str(policy.get("restrictions") or "").split(",")
+            if r.strip()
+        }
+        if not policy_restrictions:
+            # An empty expected set would make every comparison below vacuously
+            # true; a policy that failed to load must never read as "in order".
+            return (
+                False,
+                "policy.json has no restrictions — cannot verify the configuration",
+            )
+        payload_restrictions = {
+            r.strip()
+            for r in str(payload.get("restrictions") or "").split(",")
+            if r.strip()
+        }
+        missing = sorted(policy_restrictions - payload_restrictions)
+        extra = sorted(payload_restrictions - policy_restrictions)
+        parts = []
+        if missing:
+            parts.append("missing: " + ",".join(missing))
+        if extra:
+            parts.append("extra: " + ",".join(extra))
+        if parts:
+            return False, (
+                "; ".join(parts)
+                + " — apply policy.json via --enroll or fix the configuration in the panel"
+            )
+        return True, f"{len(policy_restrictions)} restrictions match"
+
+    def gate_app_links() -> tuple[bool, str]:
+        nonlocal policy_apps
+        policy_apps = {
+            str(a.get("pkg"))
+            for a in (policy.get("apps") or [])
+            if isinstance(a, dict) and a.get("pkg")
+        }
+        if not policy_apps:
+            return False, "policy.json has no apps — cannot verify the configuration"
+        payload_apps = {
+            a["pkg"]
+            for a in (payload.get("applications") or [])
+            if isinstance(a, dict) and a.get("pkg")
+        }
+        allowed = policy_apps | {AGENT_PKG}
+        missing = sorted(policy_apps - payload_apps)
+        if missing:
+            return False, "missing from the applied payload: " + ",".join(missing)
+        sql_rows = _psql(
+            "SELECT a.pkg, ca.action FROM configurationapplications ca "
+            "JOIN applications a ON a.id = ca.applicationid "
+            "WHERE ca.configurationid = '" + _sql_quote(config_id) + "'"
+        )
+        sql_map = {}
+        for line in sql_rows:
+            cols = line.split("|")
+            if len(cols) >= 2:
+                sql_map[cols[0].strip()] = cols[1].strip()
+        for a in policy.get("apps") or []:
+            if not isinstance(a, dict):
+                continue
+            pkg = str(a.get("pkg") or "")
+            if not pkg:
+                continue
+            policy_action = int(a.get("action", 1))
+            if pkg not in sql_map:
+                return (
+                    False,
+                    f"action mismatch for {pkg}: policy {policy_action} server <not linked>",
+                )
+            server_action = int(sql_map[pkg])
+            if server_action != policy_action:
+                return (
+                    False,
+                    f"action mismatch for {pkg}: policy {policy_action} server {server_action}",
+                )
+        for pkg in sorted(sql_map):
+            if pkg not in allowed:
+                return False, f"unexpected linked app: {pkg}"
+        for pkg in sorted(payload_apps):
+            if pkg not in allowed:
+                return False, f"unexpected app in payload: {pkg}"
+        return True, f"{len(policy_apps)} apps linked"
+
+    def gate_adb_serial() -> tuple[bool, str]:
+        serial = _phone_serial(user)
+        adb_serial = _user_adb(user, "shell", "getprop", "ro.serialno").stdout.strip()
+        server_serial = str(info.get("serial") or "")
+        if server_serial and (server_serial == serial or server_serial == adb_serial):
+            return True, f"serial {serial}"
+        return False, f"serial mismatch: server '{server_serial}' phone '{serial}'"
+
+    def gate_device_owner() -> tuple[bool, str]:
+        out = _user_adb(user, "shell", "dumpsys", "device_policy").stdout
+        m = re.search(r"Device Owner:\s*\n\s*admin=ComponentInfo\{([^}]+)\}", out)
+        if m:
+            if m.group(1) == GATE_OWNER:
+                return True, f"device owner {GATE_OWNER}"
+            return False, f"device owner is '{m.group(1)}', expected {GATE_OWNER}"
+        return False, "no device owner reported"
+
+    def gate_user_restrictions() -> tuple[bool, str]:
+        if not policy_restrictions:
+            return False, "policy.json has no restrictions — cannot verify the device"
+        out = _user_adb(user, "shell", "dumpsys", "device_policy").stdout
+        if not out.strip():
+            return False, "cannot parse user restrictions from dumpsys device_policy"
+        missing = [
+            name
+            for name in sorted(policy_restrictions)
+            if not re.search(
+                r"^\s*" + re.escape(name) + r":\s*true\s*$", out, re.MULTILINE
+            )
+        ]
+        if missing:
+            return False, "missing on device: " + ",".join(missing)
+        return True, f"{len(policy_restrictions)} user restrictions applied"
+
+    def gate_home_launcher() -> tuple[bool, str]:
+        out = _user_adb(
+            user,
+            "shell",
+            "cmd",
+            "package",
+            "resolve-activity",
+            "--brief",
+            "-a",
+            "android.intent.action.MAIN",
+            "-c",
+            "android.intent.category.HOME",
+        ).stdout
+        lines = [ln for ln in out.splitlines() if ln.strip()]
+        if not lines:
+            return (
+                False,
+                "cannot resolve HOME (empty output) — unlock the phone and retry",
+            )
+        if "com.hmdm.launcher/" in out:
+            return True, "HOME resolves to com.hmdm.launcher/"
+        return (
+            False,
+            f"HOME resolves to '{lines[0].strip()}', expected com.hmdm.launcher",
+        )
+
+    def gate_last_update() -> tuple[bool, str]:
+        rows = _psql(
+            "SELECT lastupdate FROM devices WHERE number = '"
+            + _sql_quote(device_id)
+            + "'"
+        )
+        try:
+            baseline = int((rows[0] if rows else "0") or "0")
+        except ValueError:
+            return False, f"lastupdate is not an integer: {(rows[0] if rows else '')!r}"
+        advanced, detail = _wait_lastupdate(device_id, baseline)
+        return (advanced, detail) if advanced else (False, detail)
+
+    # gates 1-3 always run
+    run_gate("config", gate_config)
+    run_gate("device-row", gate_device_row)
+    run_gate("payload", gate_payload)
+    base_ok = ok
+
+    # gates 4-9 run only if 1-3 all passed
+    for name, fn in (
+        ("restrictions", gate_restrictions),
+        ("app-links", gate_app_links),
+        ("adb-serial", gate_adb_serial),
+        ("device-owner", gate_device_owner),
+        ("user-restrictions", gate_user_restrictions),
+        ("home-launcher", gate_home_launcher),
+    ):
+        if base_ok:
+            run_gate(name, fn)
+        else:
+            _gate_line(name, "SKIP", f"blocked by {failed}")
+
+    # gate 10 runs only when gates 1-9 all passed
+    if ok:
+        run_gate("last-update", gate_last_update)
+    else:
+        _gate_line("last-update", "SKIP", f"blocked by {failed}")
+
+    _gate_line(
+        "vendor-xos", "UNVERIFIED", "vendor/XOS enforcement is not checkable (D13)"
+    )
+    _result(
+        "OK" if ok else "FAIL",
+        False,
+        "preflight passed" if ok else f"preflight: {failed}",
+    )
+    return 0 if ok else 1
+
+
 # ── adb helpers ──────────────────────────────────────────────────────────────
 def _adb(
     *args: str, serial: str | None = None, timeout: int = 60
@@ -2014,11 +2475,15 @@ def run_capture(dry_run: bool) -> int:
 
 
 # ── main ─────────────────────────────────────────────────────────────────────
-USAGE = """Usage: python3 lib/67-mdm-provision.py [--verify|--enroll|--capture [--dry-run]|--ensure-device|--ensure-channel|--watch-channel]
+USAGE = """Usage: python3 lib/67-mdm-provision.py [--verify|--preflight|--enroll|--capture [--dry-run]|--ensure-device|--ensure-channel|--watch-channel]
     (default run)   stage agent APK + install/enable the channel watcher +
                     convergence check (phone-free)
     --verify        convergence check (prereqs, APK pin, panel, MQTT, forwards,
                     app URLs, watcher); no sudo needed
+    --preflight     lockdown gate bundle (root, needs SUDO_USER): Headwind
+                    config/device/policy readback plus ADB serial, device
+                    owner, user restrictions and launcher on the phone.
+                    Read-only; exits 1 naming the first failed gate.
     --enroll        guided ADB device-owner enrollment (interactive, C2);
                     preflight = reverse channel (both forwards applied →
                     Tomcat 200 → MQTT TCP connect); payload BASE_URL =
@@ -2050,6 +2515,9 @@ def main(argv: list[str]) -> int:
     except UsageError as exc:
         _result("FAIL", False, str(exc))
         return 1
+
+    if "--preflight" in args:
+        return run_preflight()
 
     if not require_user("lib/67-mdm-provision.py", "python3 lib/67-mdm-provision.py"):
         return 1
