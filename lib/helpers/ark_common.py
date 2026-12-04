@@ -56,8 +56,16 @@ SUDOERS_FILES: tuple[str, ...] = (
 # (repo-relative source, staged name, mode). Mirrors the plans/archive/60-ark.sh
 # deploy_browser_policies table.
 BROWSER_SOURCES: tuple[tuple[str, str, str], ...] = (
-    ("dotfiles/browsers/brave/policy.json.template", "brave-policy.json.template", "640"),
-    ("dotfiles/browsers/chrome/policy.json.template", "chrome-policy.json.template", "640"),
+    (
+        "dotfiles/browsers/brave/policy.json.template",
+        "brave-policy.json.template",
+        "640",
+    ),
+    (
+        "dotfiles/browsers/chrome/policy.json.template",
+        "chrome-policy.json.template",
+        "640",
+    ),
 )
 
 # Blocklist files deployed repo -> $ARK_DATA_PATH/domains/focused.
@@ -128,7 +136,10 @@ def run_priv(*args: str, timeout: int | None = None) -> tuple[int, str]:
         )
     except subprocess.TimeoutExpired as exc:
         out = (exc.stdout or b"") + (exc.stderr or b"")
-        return 124, f"timed out after {timeout}s: {' '.join(args)}\n{out.decode(errors='replace')}"
+        return (
+            124,
+            f"timed out after {timeout}s: {' '.join(args)}\n{out.decode(errors='replace')}",
+        )
     except OSError as exc:
         return 127, str(exc)
     return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
@@ -158,11 +169,15 @@ def _priv_stat(dst: str) -> tuple[str, str]:
         raise RuntimeError(f"ark_common: cannot stat {dst}: {out.strip()}")
     parts = out.split()
     if len(parts) != 2:
-        raise RuntimeError(f"ark_common: unexpected stat output for {dst}: {out.strip()!r}")
+        raise RuntimeError(
+            f"ark_common: unexpected stat output for {dst}: {out.strip()!r}"
+        )
     return parts[0], parts[1]
 
 
-def deploy_file(src: str | Path, dst: str | Path, mode: str = "644", owner: str = "root:root") -> bool:
+def deploy_file(
+    src: str | Path, dst: str | Path, mode: str = "644", owner: str = "root:root"
+) -> bool:
     """Privileged deploy with idempotency signal; mirrors plans/archive/60-ark.sh deploy_file.
 
     sudo cmp -s guard: identical bytes skip the copy but still enforce
@@ -174,16 +189,24 @@ def deploy_file(src: str | Path, dst: str | Path, mode: str = "644", owner: str 
     src_s, dst_s = str(src), str(dst)
     rc, _ = run_priv("cmp", "-s", src_s, dst_s)
     if rc != 0:
-        for cmd in (("cp", src_s, dst_s), ("chmod", mode, dst_s), ("chown", owner, dst_s)):
+        for cmd in (
+            ("cp", src_s, dst_s),
+            ("chmod", mode, dst_s),
+            ("chown", owner, dst_s),
+        ):
             crc, out = run_priv(*cmd)
             if crc != 0:
-                raise RuntimeError(f"ark_common: sudo {' '.join(cmd)} failed (rc={crc}): {out.strip()}")
+                raise RuntimeError(
+                    f"ark_common: sudo {' '.join(cmd)} failed (rc={crc}): {out.strip()}"
+                )
         return True
     cur_mode, cur_owner = _priv_stat(dst_s)
     for cmd in (("chmod", mode, dst_s), ("chown", owner, dst_s)):
         crc, out = run_priv(*cmd)
         if crc != 0:
-            raise RuntimeError(f"ark_common: sudo {' '.join(cmd)} failed (rc={crc}): {out.strip()}")
+            raise RuntimeError(
+                f"ark_common: sudo {' '.join(cmd)} failed (rc={crc}): {out.strip()}"
+            )
     return (_norm_mode(cur_mode), cur_owner) != (_norm_mode(mode), owner)
 
 
@@ -238,27 +261,31 @@ def env_paths() -> dict[str, str]:
         elif key in cfg:
             paths[key] = cfg[key]
         else:
-            raise ValueError(f"{CONFIG_NAME}: {key} is required (unset and not in environment)")
+            raise ValueError(
+                f"{CONFIG_NAME}: {key} is required (unset and not in environment)"
+            )
     return paths
 
 
 def render_env() -> dict[str, str]:
     """Full environment for gomplate renders, including derived vars.
 
-    sudo env_reset scrubs config.txt vars before privileged children
-    run, and gomplate --missing-key error fails on any absent key — so
-    render callers pass this dict explicitly via `sudo env K=V ...`
-    (argv-form, no shell). Starts from os.environ (install.py
-    child_env: config.txt primed, real env wins), then injects the
+    Standalone module runs have no config.txt values in os.environ, and
+    gomplate --missing-key error fails on any absent key — so this
+    primes config.txt first (fill-unset only, real env wins, the same
+    precedence as install.child_env and env_paths), then injects the
     runtime-derived values common.sh used to export for the bash path
     (common.sh:88-95 — USER_UID via id -u, TLE_FALLBACK_PATH default
-    $HOME/go/bin/tle), which no Python module sources. Real-env-wins
-    precedence holds for both derived keys. Must be computed in the
-    unprivileged caller process — under sudo os.getuid() is 0, not the
-    user UID the skuid templates need. Read lazily on each call, like
-    env_paths().
+    $HOME/go/bin/tle), which no Python module sources. sudo env_reset
+    scrubs these vars before privileged children run, so render callers
+    pass the dict explicitly via `sudo env K=V ...` (argv-form, no
+    shell) or subprocess `env=`. Must be computed in the unprivileged
+    caller process — under sudo os.getuid() is 0, not the user UID the
+    skuid templates need. Read lazily on each call, like env_paths().
     """
     env = dict(os.environ)
+    for key, value in _load_config_values().items():
+        env.setdefault(key, value)
     env.setdefault("USER_UID", str(os.getuid()))
     env.setdefault(
         "TLE_FALLBACK_PATH", os.path.join(os.path.expanduser("~"), "go", "bin", "tle")

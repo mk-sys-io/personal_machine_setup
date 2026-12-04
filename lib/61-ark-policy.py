@@ -94,7 +94,11 @@ def deploy_sudoers() -> bool:
     # Phase 1 — render each source to staging. The stage is user-owned
     # (mkdtemp) and gomplate runs UNSUDO'D, exactly like the bare
     # `gomplate` at plans/archive/60-ark.sh:187: sudo'ing the render would leave
-    # root-owned staged files the combine step below cannot read.
+    # root-owned staged files the combine step below cannot read. The
+    # render environment is computed here (unprivileged, and primed from
+    # config.txt by render_env): a standalone run has no config.txt values
+    # in os.environ, so inheriting the environment would fail every
+    # {{ .Env.* }} under --missing-key error.
     # Stderr is captured, not discarded: after Phase 0, failure here can
     # only mean a genuine template/env problem, and the message must say
     # which.
@@ -104,15 +108,21 @@ def deploy_sudoers() -> bool:
         log_error("Failed to create sudoers staging dir")
         raise RuntimeError(f"cannot create sudoers staging dir: {exc}") from exc
     try:
+        render = ark_common.render_env()
         for f in ark_common.SUDOERS_FILES:
             proc = subprocess.run(
                 [
-                    "gomplate", "--missing-key", "error",
-                    "-f", str(REPO_ROOT / "etc/ark/sudoers.d" / f),
-                    "-o", f"{stage}/{f}",
+                    "gomplate",
+                    "--missing-key",
+                    "error",
+                    "-f",
+                    str(REPO_ROOT / "etc/ark/sudoers.d" / f),
+                    "-o",
+                    f"{stage}/{f}",
                 ],
                 capture_output=True,
                 text=True,
+                env=render,
             )
             if proc.returncode != 0:
                 log_error(f"Sudoers render failed: {f}")
@@ -125,7 +135,9 @@ def deploy_sudoers() -> bool:
         # newline per file).
         combined_text = ""
         for f in ark_common.SUDOERS_FILES:
-            combined_text += f"# --- {f} ---\n" + Path(f"{stage}/{f}").read_text() + "\n"
+            combined_text += (
+                f"# --- {f} ---\n" + Path(f"{stage}/{f}").read_text() + "\n"
+            )
         Path(f"{stage}/combined").write_text(combined_text)
 
         # Phase 3 — validate the staged artifact. Combined-file check (not
@@ -169,7 +181,9 @@ def deploy_sudoers() -> bool:
     rc, out = run_priv(visudo, "-c")
     if rc != 0:
         log_error("Live sudoers policy invalid after deploy — staged content passed,")
-        log_error("so live state drifted (concurrent edit?). Inspect before re-running.")
+        log_error(
+            "so live state drifted (concurrent edit?). Inspect before re-running."
+        )
         log_error(out.strip())
         raise RuntimeError("live sudoers policy invalid")
     log_ok("Sudoers deployed")
@@ -247,7 +261,9 @@ def deploy_blocklist(data_path: str) -> bool:
     changed = False
     for name in ark_common.BLOCKLIST_FILES:
         if (src_dir / name).is_file():
-            changed |= deploy_file(src_dir / name, f"{dst_dir}/{name}", ark_common.blocklist_mode(name))
+            changed |= deploy_file(
+                src_dir / name, f"{dst_dir}/{name}", ark_common.blocklist_mode(name)
+            )
             log(f"Deployed {name} from repo")
         else:
             log_error(f"{name} missing in repo")
@@ -349,7 +365,9 @@ def reload_services() -> bool:
     # Clear any stale regular-file entry in the wants dir — systemctl enable
     # only manages symlinks and fails with "File ... already exists" if a
     # leftover copy (e.g. from a manual test) sits there.
-    run_priv("rm", "-f", "/etc/systemd/system/multi-user.target.wants/internet-netns.service")
+    run_priv(
+        "rm", "-f", "/etc/systemd/system/multi-user.target.wants/internet-netns.service"
+    )
     _run_fatal("systemctl", "enable", "--now", "internet-netns.service")
     _run_fatal("systemctl", "enable", "--now", "dnsmasq")
     # Warn-only restart (log_run mirror: output through log()); failure must
