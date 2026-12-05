@@ -148,7 +148,7 @@
     },
     "explore": {
       "mode": "subagent",
-      "model": "opencode/nemotron-3.5-super-vl-free#xhigh",
+      "model": "opencode/seaglass-alpha-free#max",
       "permissions": [
         { "action": "external_directory", "resource": "*", "effect": "allow" },
         { "action": "external_directory", "resource": "/tmp", "effect": "deny" },
@@ -161,7 +161,7 @@
     },
     "general": {
       "mode": "subagent",
-      "model": "opencode/nemotron-3.5-super-vl-free#xhigh",
+      "model": "opencode/seaglass-alpha-free#max",
       "permissions": [
         { "action": "external_directory", "resource": "*", "effect": "allow" },
         { "action": "external_directory", "resource": "/tmp", "effect": "deny" },
