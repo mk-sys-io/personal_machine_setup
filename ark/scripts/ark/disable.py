@@ -13,7 +13,8 @@ import mode
 import netmgr
 import netmgr.wrappers
 import opslog
-from cask import lib
+from cask import CaskError, lib
+from cask import system as cask_system
 
 from ark import (
     ARK_DATA_DIR,
@@ -23,7 +24,10 @@ from ark import (
     ArkError,
     _format_remaining,
     _get_user,
+    adduser_sudo,
+    android_lock,
     close_gate,
+    headwind,
     reboot_with_countdown,
 )
 
@@ -70,13 +74,19 @@ def _usermod_password_fallback() -> None:
             "root password reset failed: openssl produced an empty hash\n"
             "  Recovery: sudo passwd root, then re-run: ark disable"
         )
-    r = subprocess.run(
-        ["usermod", "-p", hash_, "root"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
+    try:
+        r = subprocess.run(
+            ["usermod", "-p", hash_, "root"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (subprocess.SubprocessError, OSError) as e:
+        raise _DisableError(
+            f"root password reset failed: usermod -p raised ({e})\n"
+            "  Recovery: sudo passwd root, then re-run: ark disable"
+        ) from None
     if r.returncode != 0:
         raise _DisableError(
             f"root password reset failed: usermod -p failed "
@@ -97,7 +107,7 @@ def _reset_root_password() -> None:
     try:
         r = subprocess.run(
             ["chpasswd", "-c", "YESCRYPT"],
-            input=f"root:{DISABLE_ROOT_PASSWORD}",
+            input=f"root:{DISABLE_ROOT_PASSWORD}\n",
             capture_output=True,
             text=True,
             timeout=10,
@@ -178,6 +188,13 @@ def _tle_gate() -> None:
             "  Run: ark abort to roll back, or inspect "
             "{{ .Env.ARK_DATA_PATH }}/cask/metadata.json"
         ) from None
+    except OSError as e:
+        raise _DisableError(
+            f"tle -d could not run ({e}) — timelock state unknown, refusing "
+            "to disable\n"
+            "  Run: ark abort to roll back, or inspect "
+            "{{ .Env.ARK_DATA_PATH }}/cask/metadata.json"
+        ) from None
     if r.returncode == 0:
         opslog.ok("system.cask decrypts — TLE timer elapsed")
         return
@@ -212,11 +229,32 @@ def _tle_gate() -> None:
     opslog.ok("TLE timer elapsed")
 
 
+def _rollback_to_focused() -> None:
+    """Best effort after a failed mode write: network and mode back to focused."""
+    try:
+        netmgr.dns.configure("focused")
+        netmgr.firewall.apply("focused")
+        mode.write("focused")
+    except (
+        OSError,
+        ValueError,
+        immutable_lib.ImmutableError,
+        mode.ModeError,
+        subprocess.SubprocessError,
+        RuntimeError,
+    ) as e:
+        opslog.error(f"rollback to focused failed ({e})")
+
+
 def cmd_disable() -> None:
     """Focused → unrestricted (ark-disable-flow.md)."""
     try:
         _run_disable()
     except ArkError as e:
+        opslog.error(str(e))
+        opslog.end_session("disable", "FAILED")
+        sys.exit(f"Error: {e}")
+    except mode.ModeError as e:
         opslog.error(str(e))
         opslog.end_session("disable", "FAILED")
         sys.exit(f"Error: {e}")
@@ -228,6 +266,10 @@ def cmd_disable() -> None:
         opslog.error(str(e))
         opslog.end_session("disable", "FAILED")
         sys.exit(f"Error: {e}\n  Re-run: ark disable (repair re-applies the flag)")
+    except (OSError, subprocess.SubprocessError) as e:
+        opslog.error(str(e))
+        opslog.end_session("disable", "FAILED")
+        sys.exit(f"Error: {e}")
     except KeyboardInterrupt:
         opslog.end_session("disable", "FAILED")
         print("\nCancelled.", file=sys.stderr)
@@ -243,17 +285,8 @@ def _run_disable() -> None:
     opslog.ok("ark data dir present")
     netmgr.guards.check_scripts()
     opslog.ok("scripts executable")
-    mode.ensure()
     current = mode.read()
 
-    if current not in ("unrestricted", "focused", "locked"):
-        raise _DisableError(
-            f"invalid mode '{current}' — run: mode.py write unrestricted"
-        )
-    if current == "unrestricted":
-        print("Already unrestricted")
-        opslog.end_session("disable", "OK")
-        sys.exit(0)
     if current == "locked":
         raise _DisableError(
             "cannot disable from locked mode\n"
@@ -286,19 +319,72 @@ def _run_disable() -> None:
     opslog.set_step("TLE gate")
     _tle_gate()
 
+    opslog.set_step("Cask verification")
+    cask_path = os.path.join(lib.CASK_DIR, "system.cask")
+    try:
+        creds = cask_system.decrypt_credentials(cask_path)
+    except (CaskError, OSError) as e:
+        raise _DisableError(
+            f"cannot decrypt {cask_path}: {e}\n"
+            "  Run: ark enable to recreate system.cask"
+        ) from None
+    admin_pw = creds.get("mdm_admin_password")
+    if not admin_pw:
+        raise _DisableError(
+            f"{cask_path} has no mdm_admin_password — re-run: ark enable"
+        )
+    opslog.register_secret(admin_pw)
+    try:
+        headwind.verify_admin_password(admin_pw)
+    except headwind.HeadwindError as e:
+        raise _DisableError(
+            f"Headwind admin credential does not match the cask ({e})\n"
+            "  Refusing to reset a credential that cannot be verified"
+        ) from None
+    opslog.ok("cask admin credential matches users.password")
+
     # ── Phase 2 — Credential recovery + root reset (first mutations) ─────────
-    opslog.set_step("Root password reset")
-    _reset_root_password()
-
     opslog.set_step("Sudo restore")
-    from ark import adduser_sudo
-
-    if not adduser_sudo():
+    try:
+        restored = adduser_sudo()
+    except OSError as e:
+        raise _DisableError(
+            f"failed to restore sudo group: {e}\n"
+            "  Recovery: sudo adduser $USER sudo, then re-run: ark disable"
+        ) from None
+    if not restored:
         raise _DisableError(
             "failed to restore sudo group\n"
             "  Recovery: sudo adduser $USER sudo, then re-run: ark disable"
         )
     opslog.ok(f"sudo restored for {user}")
+
+    opslog.set_step("ADB host unlock")
+    try:
+        android_lock.unlock(user)
+    except (android_lock.AndroidLockError, OSError) as e:
+        raise _DisableError(
+            f"{e}\n  Re-run: ark disable (sudo is already restored)"
+        ) from None
+    opslog.ok("ADB host unlock verified")
+
+    opslog.set_step("Root password reset")
+    _reset_root_password()
+
+    opslog.set_step("Headwind admin reset")
+    try:
+        already = headwind.is_admin_password(DISABLE_ROOT_PASSWORD)
+        if already:
+            opslog.ok("Headwind admin already at the recovery value")
+        else:
+            headwind.reset_admin_password(DISABLE_ROOT_PASSWORD)
+            headwind.verify_admin_password(DISABLE_ROOT_PASSWORD)
+            opslog.ok("Headwind admin reset to the recovery value")
+    except headwind.HeadwindError as e:
+        raise _DisableError(
+            f"Headwind admin reset failed: {e}\n"
+            "  Recovery: sudo -u postgres psql -p 5433 -d hmdm (inspect users)"
+        ) from None
 
     # ── Phase 3 — Transition (rollback to focused on mode mismatch) ──────────
     opslog.set_step("Network switch")
@@ -318,26 +404,49 @@ def _run_disable() -> None:
             "restored)"
         ) from None
 
+    opslog.set_step("Converge probes")
+    try:
+        headwind.verify_admin_password(DISABLE_ROOT_PASSWORD)
+        if android_lock.state() != "unlocked":
+            raise _DisableError(
+                "ADB is not unlocked — udev mask or replacement rule still present"
+            )
+        if not adduser_sudo():
+            raise _DisableError("sudo group membership did not converge")
+    except headwind.HeadwindError as e:
+        raise _DisableError(f"Headwind admin password did not converge: {e}") from None
+    except OSError as e:
+        raise _DisableError(f"converge probe failed: {e}") from None
+    opslog.ok("converge probes green")
+
     opslog.set_step("Mode write")
-    mode.write("unrestricted")
-    if mode.read() != "unrestricted":
-        try:
-            netmgr.dns.configure("focused")
-            netmgr.firewall.apply("focused")
-        except (
-            subprocess.SubprocessError,
-            RuntimeError,
-            OSError,
-            netmgr.wrappers.WrapperError,
-        ) as e:
-            opslog.error(f"rollback to focused failed ({e})")
+    try:
+        mode.write("unrestricted")
+        verified = mode.read() == "unrestricted"
+    except (
+        OSError,
+        ValueError,
+        immutable_lib.ImmutableError,
+        mode.ModeError,
+    ) as e:
+        _rollback_to_focused()
+        raise _DisableError(
+            f"failed to write mode: {e}\n  Re-run: ark disable"
+        ) from None
+    if not verified:
+        _rollback_to_focused()
         raise _DisableError(
             f"failed to verify mode write — check {ARK_DATA_DIR}/mode\n"
             "  Re-run: ark disable"
         )
     opslog.ok("mode = unrestricted")
 
-    netmgr.guards.capture_package_baseline()
+    try:
+        netmgr.guards.capture_package_baseline()
+    except OSError as e:
+        raise _DisableError(
+            f"failed to capture the package baseline: {e}\n  Re-run: ark disable"
+        ) from None
     opslog.ok("package baseline captured")
 
     close_gate("disable-ok", gate_snapshot_id)

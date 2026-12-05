@@ -46,6 +46,9 @@ PASS_SALT = "5YdSYHyg2U"
 SEED_MD5 = "21232F297A57A5A743894A0E4A801FC3"  # md5("admin"), uppercased
 
 PASSWORD_RE = re.compile(r"^[A-Za-z0-9_-]{16,}$")
+# Recovery values such as `4587`; looser than PASSWORD_RE for generated
+# credentials, still restricted to the charset the password field accepts.
+RESET_PASSWORD_RE = re.compile(r"^[A-Za-z0-9_-]{4,}$")
 HASH_RE = re.compile(r"^[0-9A-F]{40}$")
 TOKEN_RE = re.compile(r"^[0-9a-f]{32}$")
 # The seed row stores the raw 32-char MD5; a rotated row stores the 40-char
@@ -126,18 +129,14 @@ def _stored_hash() -> str:
 # ── Credential lifecycle ──────────────────────────────────────────────────────
 
 
-def set_admin_password(password: str, *, rotate: bool = True) -> None:
-    """Write the salted hash (and a fresh bearer token) for the admin row.
+def _write_password(password: str, *, rotate: bool = True) -> None:
+    """Hash `password` and UPDATE the admin row (no input validation).
 
     `passwordReset`/`passwordResetToken` are cleared in the same statement:
     the seed script sets the flag true (`install/sql/hmdm_init.en.sql:6`), and
     a forced reset at the next login would desync the panel password from the
     cask, making `ark disable`'s verification oracle fail closed.
     """
-    if not PASSWORD_RE.fullmatch(password):
-        raise HeadwindError(
-            "admin password must be at least 16 characters from [A-Za-z0-9_-]"
-        )
     new_hash = hash_password(password)
     if not HASH_RE.fullmatch(new_hash):
         raise HeadwindError(f"internal: computed hash {new_hash!r} is not 40 hex")
@@ -164,10 +163,48 @@ def set_admin_password(password: str, *, rotate: bool = True) -> None:
         )
 
 
+def set_admin_password(password: str, *, rotate: bool = True) -> None:
+    """Write the salted hash (and a fresh bearer token) for the admin row.
+
+    `passwordReset`/`passwordResetToken` are cleared in the same statement:
+    the seed script sets the flag true (`install/sql/hmdm_init.en.sql:6`), and
+    a forced reset at the next login would desync the panel password from the
+    cask, making `ark disable`'s verification oracle fail closed.
+    """
+    if not PASSWORD_RE.fullmatch(password):
+        raise HeadwindError(
+            "admin password must be at least 16 characters from [A-Za-z0-9_-]"
+        )
+    _write_password(password, rotate=rotate)
+
+
+def reset_admin_password(password: str, *, rotate: bool = True) -> None:
+    """Reset the admin row to `password`, allowing recovery values.
+
+    Same write as `set_admin_password` but validated against
+    `RESET_PASSWORD_RE`, so short recovery values such as `4587` are accepted;
+    `PASSWORD_RE` stays reserved for generated credentials.
+    """
+    if not RESET_PASSWORD_RE.fullmatch(password):
+        raise HeadwindError(
+            "admin password must be at least 4 characters from [A-Za-z0-9_-]"
+        )
+    _write_password(password, rotate=rotate)
+
+
+def is_admin_password(password: str) -> bool:
+    """True when `password` hashes to the stored `users.password`.
+
+    `HeadwindError` (DB failure, corrupt hash) propagates; only a real
+    mismatch returns False.
+    """
+    stored = _stored_hash()
+    return hmac.compare_digest(stored.upper(), hash_password(password))
+
+
 def verify_admin_password(password: str) -> None:
     """Raise unless `password` hashes to the stored `users.password`."""
-    stored = _stored_hash()
-    if not hmac.compare_digest(stored.upper(), hash_password(password)):
+    if not is_admin_password(password):
         raise HeadwindError(
             "admin password verification failed — users.password does not "
             "match the expected hash"

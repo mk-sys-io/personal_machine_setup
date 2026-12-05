@@ -45,36 +45,32 @@ class ArkError(RuntimeError):
 # ── Sudo gate helpers ─────────────────────────────────────────────────────────
 
 
+def _in_group(user: str, group: str) -> bool:
+    """True when `user` is a member of `group` (exact token, not substring)."""
+    result = subprocess.run(
+        ["groups", user], capture_output=True, text=True, check=False
+    )
+    return group in result.stdout.replace(":", " ").split()
+
+
 def deluser_sudo() -> bool:
     user = os.getenv("SUDO_USER") or os.getenv("USER")
     if user is None:
         sys.exit("Error: cannot determine current user")
-    result = subprocess.run(
-        ["groups", user], capture_output=True, text=True, check=False
-    )
-    if "sudo" not in result.stdout:
+    if not _in_group(user, "sudo"):
         return True
     subprocess.run(["deluser", user, "sudo"], check=False)
-    result = subprocess.run(
-        ["groups", user], capture_output=True, text=True, check=False
-    )
-    return "sudo" not in result.stdout
+    return not _in_group(user, "sudo")
 
 
 def adduser_sudo() -> bool:
     user = os.getenv("SUDO_USER") or os.getenv("USER")
     if user is None:
         sys.exit("Error: cannot determine current user")
-    result = subprocess.run(
-        ["groups", user], capture_output=True, text=True, check=False
-    )
-    if "sudo" in result.stdout:
+    if _in_group(user, "sudo"):
         return True
     subprocess.run(["adduser", user, "sudo"], check=False)
-    result = subprocess.run(
-        ["groups", user], capture_output=True, text=True, check=False
-    )
-    return "sudo" in result.stdout
+    return _in_group(user, "sudo")
 
 
 # ── Shared helpers ────────────────────────────────────────────────────────────
