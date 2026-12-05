@@ -128,14 +128,14 @@ def write_tombstone(snapshot_id: str | None, result: str) -> None:
     _fsync_dir(os.path.dirname(TOMBSTONE_FILE))
 
 
-def read_tombstone() -> dict[str, object] | None:
+def read_tombstone(path: str = TOMBSTONE_FILE) -> dict[str, object] | None:
     """Last gate close, or None.
 
     Missing, corrupt, and unreadable all count as absent (D7): callers must
     read that as UNKNOWN, never as CLOSED.
     """
     try:
-        data = json.loads(Path(TOMBSTONE_FILE).read_text())
+        data = json.loads(Path(path).read_text())
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict) or not isinstance(data.get("result"), str):
@@ -215,7 +215,7 @@ def parse_list(output: str) -> set[str]:
     return names
 
 
-def _snapshots_with_prefix() -> set[str]:
+def _snapshots_with_prefix(timeout: float | None = None) -> set[str]:
     """Canonical ids of snapshots whose comment is the ark prefix.
 
     Filters the raw `timeshift --list` output by the prefix comment so a
@@ -224,8 +224,14 @@ def _snapshots_with_prefix() -> set[str]:
     """
     try:
         result = subprocess.run(
-            ["timeshift", "--list"], capture_output=True, text=True, check=False
+            ["timeshift", "--list"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
         )
+    except subprocess.TimeoutExpired:
+        raise ArkError(f"timeshift --list timed out after {timeout}s") from None
     except OSError as e:
         raise ArkError(f"cannot run timeshift --list: {e}") from None
     if result.returncode != 0:

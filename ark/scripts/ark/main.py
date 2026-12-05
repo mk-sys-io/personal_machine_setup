@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 import opslog
@@ -53,6 +54,9 @@ def main() -> None:
     if not args.command:
         parser.print_help()
         sys.exit(1)
+
+    if os.geteuid() != 0:
+        sys.exit("Error: ark requires root\n  Run: sudo ark <command>")
 
     # TTY gate (after parse so --help works headless): interactive commands
     # need a terminal; `logs` and `status` are read-only and are the headless
