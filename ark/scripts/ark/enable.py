@@ -26,7 +26,12 @@ from ark import (
     _get_user,
     _snapshots_with_prefix,
     abort,
+    android_lock,
+    append_journal,
     close_gate,
+    headwind,
+    postgres,
+    preflight,
     reboot_with_countdown,
 )
 
@@ -92,12 +97,15 @@ def _snapshot_create() -> str:
     existing = _snapshots_with_prefix()
     seq = len(existing) + 1
     comment = f"{TIMESHIFT_SNAPSHOT_PREFIX}-{seq}"
-    result = subprocess.run(
-        ["timeshift", "--create", "--comments", comment],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            ["timeshift", "--create", "--comments", comment],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as e:
+        raise _EnableError(f"cannot run timeshift --create: {e}") from None
     if result.returncode != 0:
         raise _EnableError(
             f"timeshift --create failed (rc={result.returncode}): "
@@ -114,12 +122,15 @@ def _snapshot_create() -> str:
 
 
 def _timeshift_delete(snapshot_id: str) -> None:
-    result = subprocess.run(
-        ["timeshift", "--delete", "--snapshot", snapshot_id],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            ["timeshift", "--delete", "--snapshot", snapshot_id],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as e:
+        raise _EnableError(f"cannot run timeshift --delete: {e}") from None
     if result.returncode != 0:
         raise _EnableError(
             f"timeshift --delete {snapshot_id} failed (rc={result.returncode}): "
@@ -184,6 +195,10 @@ def cmd_enable() -> None:
         opslog.error(str(e))
         opslog.end_session("enable", "FAILED")
         sys.exit(f"Error: {e}")
+    except mode.ModeError as e:
+        opslog.error(str(e))
+        opslog.end_session("enable", "FAILED")
+        sys.exit(f"Error: {e}")
     except (
         netmgr.guards.PrereqError,
         netmgr.guards.NetworkError,
@@ -206,6 +221,14 @@ def _run_enable() -> None:
     user = _get_user()
 
     # ── Phase 1 — Preflight (no state mutation) ───────────────────────────────
+    opslog.set_step("Headwind preflight")
+    ok, failed = preflight.run(user)
+    if not ok:
+        raise _EnableError(
+            f"Headwind preflight failed at gate '{failed or 'unknown'}'\n"
+            "  Fix the failing gate above, then re-run: sudo ark enable"
+        )
+
     opslog.set_step("Preflight")
     netmgr.guards.check_ark_data_dir()
     opslog.ok("ark data dir present")
@@ -235,10 +258,14 @@ def _run_enable() -> None:
     abort.timeshift_exclusive()
     opslog.ok("timeshift ark-exclusive")
 
-    mode.ensure()
     current = mode.read()
     if current != "unrestricted":
         raise _EnableError(f"cannot enable from {current} mode")
+    if Path(STATE_FILE).exists():
+        raise _EnableError(
+            f"abort gate already armed: {STATE_FILE}\n"
+            "  Roll back the interrupted enable first: sudo ark abort"
+        )
 
     # ── Phase 2 — Confirmations + snapshot + state file ───────────────────────
     opslog.set_step("Impact confirmation")
@@ -250,6 +277,9 @@ def _run_enable() -> None:
     print("    - Deploy bookmarks")
     print("    - Configure dnsmasq allowlist (focused)")
     print("    - Apply nftables firewall rules (focused)")
+    print("    - Randomize the Headwind admin password")
+    print("    - Lock host-side ADB access")
+    print("    - Quiesce PostgreSQL for the snapshot")
     print("    - Cask system credentials with TLE")
     print(
         f"    - Blocklist: {counts['custom']} custom, "
@@ -290,24 +320,81 @@ def _run_enable() -> None:
             sys.exit(0)
         print("  Invalid choice")
 
+    # ── Phase 4 — Quiesce PostgreSQL, snapshot, arm the gate ──────────────────
+    opslog.set_step("PostgreSQL quiesce")
+    try:
+        postgres.stop()
+        if postgres.is_active():
+            raise postgres.PostgresError("PostgreSQL is still active after stop")
+    except postgres.PostgresError as e:
+        try:
+            postgres.start()
+        except postgres.PostgresError as restart_error:
+            opslog.warn(f"could not restart PostgreSQL: {restart_error}")
+        raise _EnableError(
+            f"{e}\n  PostgreSQL was not quiesced; no snapshot was taken"
+        ) from None
+    opslog.ok("postgresql@17-main stopped for the snapshot")
+
     opslog.set_step("Snapshot")
-    snapshot_id = _snapshot_create()
-    opslog.ok(f"snapshot {snapshot_id} created ({TIMESHIFT_SNAPSHOT_PREFIX})")
-    _write_state(snapshot_id)
-    opslog.ok("enable.json written — abort gate armed")
+    try:
+        snapshot_id = _snapshot_create()
+        opslog.ok(f"snapshot {snapshot_id} created ({TIMESHIFT_SNAPSHOT_PREFIX})")
+        _write_state(snapshot_id)
+        opslog.ok("enable.json written — abort gate armed")
+        append_journal("armed", snapshot_id=snapshot_id)
+    except BaseException:
+        try:
+            postgres.start()
+        except postgres.PostgresError as e:
+            opslog.warn(f"could not restart PostgreSQL after a failed snapshot: {e}")
+        raise
+
+    try:
+        postgres.start()
+        if not postgres.is_active():
+            raise postgres.PostgresError("PostgreSQL is not active after start")
+    except postgres.PostgresError as e:
+        raise _EnableError(
+            f"{e}\n  The abort gate is armed — run: sudo ark abort"
+        ) from None
+    opslog.ok("postgresql@17-main restarted")
     _prune_old_snapshots()
+
+    # ── Phase 5 — Credentials ─────────────────────────────────────────────────
+    opslog.set_step("Headwind admin credential")
+    admin_pw = cask_system.generate_admin_password()
+    opslog.register_secret(admin_pw)
+    headwind.set_admin_password(admin_pw)
+    headwind.verify_admin_password(admin_pw)
+    opslog.ok("Headwind admin credential rotated and verified")
 
     opslog.set_step("Cask system credentials")
     try:
-        cask_system.cask_credentials(tle_bin, duration)
-    except CaskError as e:
+        cask_system.cask_credentials(tle_bin, duration, admin_password=admin_pw)
+    except (
+        CaskError,
+        OSError,
+        subprocess.SubprocessError,
+        immutable_lib.ImmutableError,
+    ) as e:
         raise _EnableError(
             f"cask failed ({e})\n  Run: ark abort to roll back (gate still armed)"
         ) from None
 
+    # ── Phase 6 — ADB host lock ───────────────────────────────────────────────
+    opslog.set_step("ADB host lock")
+    try:
+        android_lock.lock(user)
+    except android_lock.AndroidLockError as e:
+        raise _EnableError(
+            f"{e}\n  Run: ark abort to roll back (gate still armed)"
+        ) from None
+    opslog.ok("ADB host lock verified")
+
+    # ── Phase 7 — Network lockdown ────────────────────────────────────────────
     opslog.set_step("Network lockdown")
     try:
-        netmgr.policies.deploy_if_needed()
         netmgr.dns.configure("focused")
         netmgr.firewall.apply("focused")
         # Rebuild shims + inet before sudo removal (plan §5 — deploy is ungated)
@@ -323,8 +410,23 @@ def _run_enable() -> None:
             "  Run: ark abort to roll back (gate still armed)"
         ) from None
 
+    opslog.set_step("Browser policies")
+    try:
+        netmgr.policies.deploy()
+    except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+        raise _EnableError(
+            f"browser policy deployment failed ({e})\n"
+            "  Run: ark abort to roll back (gate still armed)"
+        ) from None
+
     opslog.set_step("Mode write")
-    mode.write("focused")
+    try:
+        mode.write("focused")
+    except (OSError, ValueError, immutable_lib.ImmutableError) as e:
+        raise _EnableError(
+            f"failed to write mode: {e}\n"
+            "  Run: ark abort to roll back (gate still armed)"
+        ) from None
     if mode.read() != "focused":
         raise _EnableError(
             f"failed to verify mode write — check {ARK_DATA_DIR}/mode\n"
@@ -335,7 +437,14 @@ def _run_enable() -> None:
     opslog.set_step("Sudo removal")
     from ark import deluser_sudo
 
-    if not deluser_sudo():
+    try:
+        removed = deluser_sudo()
+    except OSError as e:
+        raise _EnableError(
+            f"failed to remove user from sudo group: {e}\n"
+            "  Run: ark abort to roll back (gate still armed)"
+        ) from None
+    if not removed:
         raise _EnableError(
             "failed to remove user from sudo group\n"
             "  Run: ark abort to roll back (gate still armed)"

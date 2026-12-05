@@ -38,6 +38,7 @@ from ark import (
     _canonical,
     _snapshots_with_prefix,
     parse_list,
+    postgres,
     read_tombstone,
 )
 
@@ -382,6 +383,12 @@ def run(args: argparse.Namespace) -> int:
             print("Cancelled.")
             opslog.end_session("abort", "FAILED")
             return 1
+
+        opslog.set_step("PostgreSQL quiesce")
+        try:
+            postgres.stop()
+        except postgres.PostgresError as e:
+            raise AbortError(f"cannot quiesce PostgreSQL before restore: {e}") from None
 
         opslog.set_step("Restore")
         restore(state["snapshot_id"])

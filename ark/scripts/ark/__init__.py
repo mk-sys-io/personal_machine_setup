@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import atexit
 import ctypes
 import json
 import os
 import re
 import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -42,25 +40,6 @@ class ArkError(RuntimeError):
     listing, tombstone write) surfaces as a clean `Error: ...` in every
     caller instead of a traceback.
     """
-
-
-# ── Sudo keepalive ────────────────────────────────────────────────────────────
-
-_stop_keepalive = threading.Event()
-
-
-def _keepalive():
-    while not _stop_keepalive.is_set():
-        try:
-            subprocess.run(["sudo", "-v"], capture_output=True, timeout=10, check=False)
-        except (subprocess.SubprocessError, OSError):
-            pass
-        _stop_keepalive.wait(60)
-
-
-_keepalive_thread = threading.Thread(target=_keepalive, daemon=True)
-_keepalive_thread.start()
-atexit.register(_stop_keepalive.set)
 
 
 # ── Sudo gate helpers ─────────────────────────────────────────────────────────
@@ -119,6 +98,8 @@ def _delete_state() -> None:
         Path(STATE_FILE).unlink()
     except FileNotFoundError:
         return
+    except OSError as e:
+        raise ArkError(f"failed to unlink {STATE_FILE}: {e}") from None
     # fsync the parent dir so the gate-close is durable even if the reboot
     # path never flushes (mirror of _write_state's fsync). Best effort — the
     # final sync in reboot_with_countdown is the primary guarantee.
