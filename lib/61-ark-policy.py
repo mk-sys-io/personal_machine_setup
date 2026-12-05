@@ -56,7 +56,7 @@ def _run_fatal(*args: str) -> str:
     """run_priv that raises on nonzero (bash set -e parity). Returns output."""
     rc, out = run_priv(*args)
     if rc != 0:
-        raise RuntimeError(f"{' '.join(args)} failed (rc={rc}): {out.strip()}")
+        raise RuntimeError(f"sudo -n {' '.join(args)} failed (rc={rc}): {out.strip()}")
     return out
 
 
@@ -395,6 +395,12 @@ def main(argv: list[str]) -> int:
         print("usage: python3 lib/61-ark-policy.py")
         return 0
     if not require_user("lib/61-ark-policy.py", "python3 lib/61-ark-policy.py"):
+        return 1
+    if run_priv("true")[0] != 0:
+        log_error(
+            "no cached sudo ticket — run `sudo -v` (or ./install.py --only 60,61), then retry"
+        )
+        _result("FAIL", False, "sudo unavailable")
         return 1
     try:
         paths = ark_common.env_paths()

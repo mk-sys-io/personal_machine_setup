@@ -2,7 +2,7 @@
 """Ark system deploy: static files + state (offline half of the ark deploy;
 successor of lib/60-ark.sh, archived at plans/archive/60-ark.sh).
 
-Ports check_retired_paths → backup_existing → deploy_adapters →
+Ports check_retired_paths → deploy_adapters →
 deploy_ark_scripts → deploy_ark_domains → deploy_nftables → deploy_polkit
 → deploy_resolv → deploy_systemd → deploy_sysctl → deploy_ark → deploy_ark_perms → deploy_timeshift (plans/archive/60-ark.sh:622-644
 relative order). Rendered-policy + live-actuation steps (deploy_sudoers,
@@ -13,6 +13,7 @@ Runs as your normal user and escalates internally via sudo (never run
 this module itself as root). No network calls anywhere in this module.
 
 Run standalone: python3 lib/60-ark-deploy.py
+Rollback: redeploy from the desired git commit; no pre-deploy copy is kept.
 Wired into install.py as 60-ark-deploy
 
 Exit codes:
@@ -27,9 +28,9 @@ import json
 import os
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -53,7 +54,7 @@ def _run_fatal(*args: str) -> str:
     """run_priv that raises on nonzero (bash set -e parity). Returns output."""
     rc, out = run_priv(*args)
     if rc != 0:
-        raise RuntimeError(f"{' '.join(args)} failed (rc={rc}): {out.strip()}")
+        raise RuntimeError(f"sudo -n {' '.join(args)} failed (rc={rc}): {out.strip()}")
     return out
 
 
@@ -80,29 +81,6 @@ def check_retired_paths(data_path: str) -> None:
         log_error("script, then re-run install.py (deploy never removes files).")
         raise RuntimeError("retired paths present")
     log_ok("No retired ark-transition paths present")
-
-
-def backup_existing(data_path: str) -> None:
-    """Best-effort pre-deploy backup to /tmp. Never fails, never sets changed."""
-    backup_dir = f"/tmp/ark-backup-{int(time.time())}"
-    os.makedirs(backup_dir, exist_ok=True)
-    log(f"Backing up to {backup_dir}")
-    # Bare test correct: /etc/nftables.conf is 644 under 755 /etc (user-readable).
-    if os.path.isfile("/etc/nftables.conf"):
-        rc, _ = run_priv("cp", "/etc/nftables.conf", backup_dir + "/")
-        if rc != 0:
-            log_warn("backup: cp /etc/nftables.conf failed")
-    for f in ark_common.SUDOERS_FILES:
-        if priv_exists("-f", f"/etc/sudoers.d/{f}"):
-            rc, _ = run_priv("cp", f"/etc/sudoers.d/{f}", backup_dir + "/")
-            if rc != 0:
-                log_warn(f"backup: cp /etc/sudoers.d/{f} failed")
-    # Bare test correct: /opt/ark itself is 755 (only subtrees are 750).
-    if os.path.isdir(data_path):
-        rc, _ = run_priv("cp", "-r", data_path, backup_dir + "/")
-        if rc != 0:
-            log_warn(f"backup: cp {data_path} failed")
-    log_ok("Backup complete")
 
 
 def deploy_adapters(lib_path: str) -> bool:
@@ -175,9 +153,41 @@ def deploy_ark_domains(data_path: str) -> bool:
     return changed
 
 
+def _validate_nftables() -> None:
+    """Render both nftables templates + `nft -c` the output; fail closed.
+
+    Validates rendered temp files only — never the deployed
+    /etc/nftables.conf, which still contains gomplate markers.
+    """
+    gomplate = shutil.which("gomplate")
+    if gomplate is None:
+        raise RuntimeError("gomplate not found — cannot validate nftables templates")
+    env = ark_common.render_env()
+    for name in ("nftables.conf.base", "nftables.conf.restricted"):
+        src = REPO_ROOT / "etc/ark/nftables" / name
+        proc = subprocess.run(
+            ["gomplate", "--missing-key", "error", "-f", str(src)],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"gomplate failed for {name}: {proc.stderr.strip()}")
+        tmp = ""
+        try:
+            fd, tmp = tempfile.mkstemp(prefix=f".{name}.", suffix=".nft")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(proc.stdout)
+            _run_fatal("nft", "-c", "-f", tmp)
+        finally:
+            if tmp:
+                os.unlink(tmp)
+
+
 def deploy_nftables(data_path: str) -> bool:
     """Deploy nftables base + staged copies. Returns True if changed."""
     log_step("Deploying nftables")
+    _validate_nftables()
     changed = False
     changed |= deploy_file(
         REPO_ROOT / "etc/ark/nftables/nftables.conf.base", "/etc/nftables.conf"
@@ -492,6 +502,12 @@ def main(argv: list[str]) -> int:
         return 0
     if not require_user("lib/60-ark-deploy.py", "python3 lib/60-ark-deploy.py"):
         return 1
+    if run_priv("true")[0] != 0:
+        log_error(
+            "no cached sudo ticket — run `sudo -v` (or ./install.py --only 60,61), then retry"
+        )
+        _result("FAIL", False, "sudo unavailable")
+        return 1
     try:
         paths = ark_common.env_paths()
         data_path = paths["ARK_DATA_PATH"]
@@ -502,7 +518,6 @@ def main(argv: list[str]) -> int:
         changed = False
         log_step("Ark deploy")
         check_retired_paths(data_path)
-        backup_existing(data_path)
         changed |= deploy_adapters(lib_path)
         changed |= deploy_ark_scripts(data_path)
         changed |= deploy_ark_domains(data_path)
