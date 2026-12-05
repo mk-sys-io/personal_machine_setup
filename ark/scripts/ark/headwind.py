@@ -74,7 +74,7 @@ def rotate_authtoken() -> str:
 # ── Database access ───────────────────────────────────────────────────────────
 
 
-def _psql(sql: str) -> str:
+def _psql(sql: str, timeout: int = 15) -> str:
     """Run one statement as postgres over the local socket; return stdout."""
     argv = [
         "sudo",
@@ -91,13 +91,21 @@ def _psql(sql: str) -> str:
         sql,
     ]
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, check=False)
+        p = subprocess.run(
+            argv, capture_output=True, text=True, check=False, timeout=timeout
+        )
     except OSError as e:
         raise HeadwindError(f"cannot run psql: {e}") from None
+    except subprocess.TimeoutExpired:
+        raise HeadwindError(f"psql timed out after {timeout}s") from None
     if p.returncode != 0:
         detail = (p.stderr or p.stdout).strip() or f"rc={p.returncode}"
         raise HeadwindError(f"psql failed: {detail}")
     return p.stdout.strip()
+
+
+def psql_rows(sql: str) -> list[str]:
+    return [line for line in _psql(sql).splitlines() if line.strip()]
 
 
 def _stored_hash() -> str:

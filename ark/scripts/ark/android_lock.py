@@ -57,11 +57,17 @@ class AndroidLockError(ArkError):
 # ── Process helpers ───────────────────────────────────────────────────────────
 
 
-def _run(argv: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
+def _run(
+    argv: list[str], *, check: bool = True, timeout: int | None = None
+) -> subprocess.CompletedProcess[str]:
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, check=False)
+        p = subprocess.run(
+            argv, capture_output=True, text=True, check=False, timeout=timeout
+        )
     except OSError as e:
         raise AndroidLockError(f"cannot run {argv[0]}: {e}") from None
+    except subprocess.TimeoutExpired:
+        raise AndroidLockError(f"{' '.join(argv)} timed out after {timeout}s") from None
     if check and p.returncode != 0:
         detail = (p.stderr or p.stdout).strip() or f"rc={p.returncode}"
         raise AndroidLockError(f"{' '.join(argv)} failed: {detail}")
@@ -109,9 +115,13 @@ def _channel_absent(detail: str) -> bool:
     return any(m in detail for m in markers)
 
 
-def _adb(user: str, *args: str) -> subprocess.CompletedProcess[str]:
+def adb_as_user(
+    user: str, *args: str, timeout: int | None = None
+) -> subprocess.CompletedProcess[str]:
     return _run(
-        ["sudo", "-u", user, "env", *_user_env(user), "adb", *args], check=False
+        ["sudo", "-n", "-u", user, "env", *_user_env(user), "adb", *args],
+        check=False,
+        timeout=timeout,
     )
 
 
@@ -256,11 +266,11 @@ def _start_channel(user: str) -> None:
 def _kill_adb(user: str) -> None:
     """Drop the user's adb server: a live server keeps the USB fd open, so
     the udev change alone would not stop it until the next reboot."""
-    _adb(user, "kill-server")
+    adb_as_user(user, "kill-server")
 
 
 def _adb_rows(user: str) -> list[tuple[str, str]]:
-    p = _adb(user, "devices")
+    p = adb_as_user(user, "devices")
     if p.returncode != 0:
         detail = (p.stderr or p.stdout).strip() or f"rc={p.returncode}"
         raise AndroidLockError(f"adb devices failed as {user}: {detail}")
