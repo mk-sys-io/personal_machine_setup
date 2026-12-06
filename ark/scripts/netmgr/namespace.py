@@ -10,6 +10,7 @@ IPRoute() inside would open a host-namespace socket and silently act on the
 host (e.g. the default-route del in _configure_routing could delete the HOST
 default route). Fix #5: exec/run gate on the data-driven allowlist.
 """
+
 from __future__ import annotations
 
 import os
@@ -19,6 +20,7 @@ import sys
 from pathlib import Path
 
 import opslog
+from ark.lock import held
 from pyroute2 import IPRoute, NetlinkError, NetNS, netns
 
 from . import wrappers
@@ -35,6 +37,12 @@ KEEPALIVE_TIME = int("{{ .Env.NETNS_KEEPALIVE_TIME }}")
 KEEPALIVE_INTVL = int("{{ .Env.NETNS_KEEPALIVE_INTVL }}")
 KEEPALIVE_PROBES = int("{{ .Env.NETNS_KEEPALIVE_PROBES }}")
 NETNS_EXEC_ALLOWLIST = "{{ .Env.ARK_DATA_PATH }}/netns-exec-allowlist.txt"
+ENV_ALLOW = (
+    "XDG_RUNTIME_DIR",
+    "WAYLAND_DISPLAY",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "SSH_AUTH_SOCK",
+)
 
 
 class NamespaceError(Exception):
@@ -96,20 +104,19 @@ def status() -> dict:
     }
 
 
-def exec_cmd(cmd: list[str]) -> None:
-    """Run a command inside the namespace as the invoking user (audit C2).
+def exec_cmd(cmd: list[str]) -> int:
+    """Run a command inside the namespace as the invoking user.
 
-    Namespace is set up via pyroute2, but executing inside must go through
-    `ip netns exec … sudo -u $SUDO_USER` so the command runs with the user's
-    identity/context — a bare pyroute2 `NetNS` context would run as root with
-    no home/XDG. Guard on SUDO_USER so we fail loudly rather than run as root.
+    Identity is always $SUDO_USER; there is no root-in-namespace path.
+    Returns the app's exit code verbatim (no translation, no fallback).
     """
     _validate_command(cmd)
     user = os.getenv("SUDO_USER")
     if not user:
         raise NamespaceError("exec requires sudo (SUDO_USER unset)")
-    argv = ["ip", "netns", "exec", NETNS_NAME, "sudo", "-u", user, *cmd]
-    subprocess.run(argv, check=True)
+    env = [f"{k}={v}" for k in ENV_ALLOW if (v := os.environ.get(k))]
+    argv = ["ip", "netns", "exec", NETNS_NAME, "sudo", "-u", user, "env", *env, *cmd]
+    return subprocess.run(argv, check=False).returncode
 
 
 def run_cmd(
@@ -117,7 +124,7 @@ def run_cmd(
     *,
     show_list: bool = False,
     show_status: bool = False,
-) -> None:
+) -> int:
     """Run a command in the correct network context for the current mode.
 
     User-space (no sudo) — absorbs the mode-aware logic that the per-app
@@ -130,17 +137,21 @@ def run_cmd(
     """
     if show_status:
         _show_status()
-        return
+        return 0
     if show_list or not cmd:
         list_grants()
-        return
+        return 0
 
     # 1. Namespace service active → escalate to the sudoers-gated primitive
-    if subprocess.run(
-        ["systemctl", "is-active", "--quiet", NETNS_NAME], check=False
-    ).returncode == 0:
-        subprocess.run(["sudo", "netmgr", "namespace", "exec", *cmd], check=True)
-        return
+    if (
+        subprocess.run(
+            ["systemctl", "is-active", "--quiet", NETNS_NAME], check=False
+        ).returncode
+        == 0
+    ):
+        return subprocess.run(
+            ["sudo", "netmgr", "namespace", "exec", *cmd], check=False
+        ).returncode
 
     # 2. Namespace down + non-locked mode → run directly as the invoking user
     mode = _current_mode()
@@ -149,8 +160,7 @@ def run_cmd(
             "Warning: internet-netns service is not running — running "
             "without network namespace\n"
         )
-        subprocess.run(cmd, check=True)
-        return
+        return subprocess.run(cmd, check=False).returncode
 
     # 3. Namespace down + locked → namespace is required (parity with the old
     #    wrapper: interactive prompt, non-interactive abort)
@@ -163,8 +173,7 @@ def run_cmd(
         )
         answer = input("Continue without namespace? [y/N]: ")
         if answer.strip().lower().startswith("y"):
-            subprocess.run(cmd, check=True)
-            return
+            return subprocess.run(cmd, check=False).returncode
         raise NamespaceError("aborted — namespace required in locked mode")
 
     raise NamespaceError(
@@ -203,9 +212,17 @@ def _probe_user_bin(name: str, *, resolve: bool) -> str | None:
     """
     probe = "command -v" if resolve else "type -a"
     argv = [
-        "sudo", "-u", wrappers.USERNAME,
-        "env", "XDG_VTNR=0", "DISPLAY=:0", "WAYLAND_DISPLAY=wayland-0",
-        "bash", "-i", "-c", f"{probe} {name}",
+        "sudo",
+        "-u",
+        wrappers.USERNAME,
+        "env",
+        "XDG_VTNR=0",
+        "DISPLAY=:0",
+        "WAYLAND_DISPLAY=wayland-0",
+        "bash",
+        "-i",
+        "-c",
+        f"{probe} {name}",
     ]
     try:
         r = subprocess.run(argv, capture_output=True, text=True, timeout=15)
@@ -261,26 +278,29 @@ def add_grant(binary: str) -> None:
     """
     require_unrestricted()
     require_root()
-    try:
-        realpath = wrappers.resolve_binary(binary)
-    except wrappers.WrapperError:
-        if "/" in binary:
-            raise
-        probed = _probe_user_bin(binary, resolve=True)
-        if not probed:
-            raise
-        realpath = os.path.realpath(probed)
-    for g in wrappers.read_grants():
-        if g.realpath == realpath:
-            opslog.info("Already granted: %s", _fmt_grant(realpath))
-            return
-    lines = _read_allowlist()
-    lines.append(f"{_fmt_grant(realpath)}\n")
-    _write_allowlist(lines)
-    wrappers.deploy()
-    opslog.info("Granted: %s", _fmt_grant(realpath))
-    print("Sync to etc/ark/netns-exec-allowlist.txt: " + _fmt_grant(realpath))
-    _warn_path_shadow(os.path.basename(realpath))
+    with held("exec-grant add"):
+        require_unrestricted()
+        require_root()
+        try:
+            realpath = wrappers.resolve_binary(binary)
+        except wrappers.WrapperError:
+            if "/" in binary:
+                raise
+            probed = _probe_user_bin(binary, resolve=True)
+            if not probed:
+                raise
+            realpath = os.path.realpath(probed)
+        for g in wrappers.read_grants():
+            if g.realpath == realpath:
+                opslog.info("Already granted: %s", _fmt_grant(realpath))
+                return
+        lines = _read_allowlist()
+        lines.append(f"{_fmt_grant(realpath)}\n")
+        _write_allowlist(lines)
+        wrappers.deploy()
+        opslog.info("Granted: %s", _fmt_grant(realpath))
+        print("Sync to etc/ark/netns-exec-allowlist.txt: " + _fmt_grant(realpath))
+        _warn_path_shadow(os.path.basename(realpath))
 
 
 def remove_grant(binary: str) -> None:
@@ -291,32 +311,35 @@ def remove_grant(binary: str) -> None:
     """
     require_unrestricted()
     require_root()
-    try:
-        realpath = wrappers.resolve_binary(binary)
-    except wrappers.WrapperError:
-        realpath = os.path.realpath(binary) if os.path.exists(binary) else binary
-    kept: list[str] = []
-    removed: list[str] = []
-    for line in _read_allowlist():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            kept.append(line)
-            continue
-        parts = stripped.split()
-        entry_path = (
-            os.path.realpath(parts[0]) if os.path.exists(parts[0]) else parts[0]
-        )
-        if entry_path == realpath:
-            removed.append(stripped)
-        else:
-            kept.append(line)
-    if not removed:
-        opslog.info("No matching grant to remove: %s", _fmt_grant(realpath))
-        return
-    _write_allowlist(kept)
-    wrappers.deploy()
-    for entry in removed:
-        opslog.info("Revoked: %s", entry)
+    with held("exec-grant remove"):
+        require_unrestricted()
+        require_root()
+        try:
+            realpath = wrappers.resolve_binary(binary)
+        except wrappers.WrapperError:
+            realpath = os.path.realpath(binary) if os.path.exists(binary) else binary
+        kept: list[str] = []
+        removed: list[str] = []
+        for line in _read_allowlist():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                kept.append(line)
+                continue
+            parts = stripped.split()
+            entry_path = (
+                os.path.realpath(parts[0]) if os.path.exists(parts[0]) else parts[0]
+            )
+            if entry_path == realpath:
+                removed.append(stripped)
+            else:
+                kept.append(line)
+        if not removed:
+            opslog.info("No matching grant to remove: %s", _fmt_grant(realpath))
+            return
+        _write_allowlist(kept)
+        wrappers.deploy()
+        for entry in removed:
+            opslog.info("Revoked: %s", entry)
 
 
 def _show_status() -> None:
@@ -408,7 +431,9 @@ def _create_veth_pair() -> None:
         host = list(ipr.link("dump", ifname=NETNS_VETH_HOST))
         if host:
             try:
-                ipr.addr("add", index=host[0]["index"], address=NETNS_HOST, prefixlen=30)
+                ipr.addr(
+                    "add", index=host[0]["index"], address=NETNS_HOST, prefixlen=30
+                )
             except NetlinkError as e:
                 if e.code != 17:  # EEXIST
                     raise
@@ -422,7 +447,9 @@ def _create_veth_pair() -> None:
         peer_ns = list(ns.link("dump", ifname=NETNS_VETH_NS))
         if peer_ns:
             try:
-                ns.addr("add", index=peer_ns[0]["index"], address=NETNS_CLIENT, prefixlen=30)
+                ns.addr(
+                    "add", index=peer_ns[0]["index"], address=NETNS_CLIENT, prefixlen=30
+                )
             except NetlinkError as e:
                 if e.code != 17:  # EEXIST
                     raise
@@ -511,7 +538,13 @@ def _validate_command(cmd: list[str]) -> None:
         if not line or line.startswith("#"):
             continue
         parts = line.split()
-        entry_path = os.path.realpath(parts[0]) if os.path.exists(parts[0]) else parts[0]
+        if len(parts) != 1:
+            raise NamespaceError(
+                f"invalid allowlist line in {NETNS_EXEC_ALLOWLIST}: {line!r} (expected a single path)"
+            )
+        entry_path = (
+            os.path.realpath(parts[0]) if os.path.exists(parts[0]) else parts[0]
+        )
 
         if resolved != entry_path:
             continue

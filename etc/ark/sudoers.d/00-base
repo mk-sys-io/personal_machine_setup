@@ -10,6 +10,8 @@
 #   lexically-LATER file than the grant it carves out of.
 # - Defaults below apply GLOBALLY, not per-file. Keep them all here.
 
+Defaults env_keep += "XDG_RUNTIME_DIR WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS SSH_AUTH_SOCK"
+
 Cmnd_Alias DIAG = /usr/bin/systemctl status *, \
                   /usr/bin/systemctl is-active *, \
                   /usr/bin/systemctl is-enabled *, \

@@ -20,12 +20,11 @@ from .guards import require_unrestricted
 
 # Gomplate-templated constants
 NETNS_EXEC_ALLOWLIST = "{{ .Env.ARK_DATA_PATH }}/netns-exec-allowlist.txt"
-MODE_FILE = "{{ .Env.ARK_DATA_PATH }}/mode"
 USERNAME = "{{ .Env.USERNAME }}"
 
 SHIM_DIR = "/usr/local/bin"
 INET_NAME = "inet"
-INET_SHIM = '#!/usr/bin/env bash\nif [ "$1" = "--ark-logs" ]; then\n    echo ~/.local/logs/netmgr.log\n    exit 0\nfi\nexec /usr/local/bin/netmgr namespace run "$@"\n'
+INET_SHIM = '#!/usr/bin/env bash\nexec /usr/local/bin/netmgr namespace run "$@"\n'
 THIN_SHIM_SHEBANG = "#!/usr/bin/env bash"
 THIN_SHIM_MARKER = "# netmgr thin shim"
 CANONICAL_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -62,7 +61,12 @@ def read_grants() -> list[Grant]:
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        path = line.split()[0]
+        parts = line.split()
+        if len(parts) != 1:
+            raise WrapperError(
+                f"invalid allowlist line in {NETNS_EXEC_ALLOWLIST}: {line!r} (expected a single path)"
+            )
+        path = parts[0]
         realpath = os.path.realpath(path)
         grants.append(
             Grant(
@@ -105,37 +109,14 @@ def resolve_binary(name_or_path: str) -> str:
 
 
 def render_thin(realpath: str) -> str:
-    """Thin shim body — route through inet, fall back to the raw binary only
-    when inet could not launch at all.
+    """Thin shim: route the app through inet into the namespace.
 
-    Supports --ark-logs to show the netmgr log file path (user-writable at
-    ~/.local/logs/netmgr.log).
-
-    inet exits 127/126 (bash command-not-found / not-executable) exactly when
-    it FAILED to launch the command; a successfully launched app's exit code
-    passes through untouched (exec semantics in run_cmd). The fallback is
-    mode-gated and fail-closed: it only fires when /opt/ark/mode is readable
-    and not `locked`, and it always prints a notice so a namespace bypass is
-    never silent. Uses the absolute /usr/local/bin/inet path so the shim is
-    independent of the caller's PATH (scripts, non-bashrc shells, cron).
+    Exit codes pass through verbatim; there is no raw re-run fallback.
     """
-    name = os.path.basename(realpath)
     return (
         "#!/usr/bin/env bash\n"
         "# netmgr thin shim\n"
-        'if [ "$1" = "--ark-logs" ]; then\n'
-        "    echo ~/.local/logs/netmgr.log\n"
-        "    exit 0\n"
-        "fi\n"
-        f'_mode="$(sed -n 1p {MODE_FILE} 2>/dev/null)"\n'
-        f'/usr/local/bin/inet "{realpath}" "$@"\n'
-        "_status=$?\n"
-        'if [ -n "$_mode" ] && [ "$_mode" != "locked" ] && '
-        '[[ "$_status" -eq 127 || "$_status" -eq 126 ]]; then\n'
-        f'    echo "{name}: inet launch failed — running directly" >&2\n'
-        f'    exec "{realpath}" "$@"\n'
-        "fi\n"
-        'exit "$_status"\n'
+        f'exec /usr/local/bin/inet "{realpath}" "$@"\n'
     )
 
 

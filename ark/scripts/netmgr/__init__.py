@@ -13,6 +13,7 @@ import os
 from typing import Annotated
 
 import typer
+from ark.lock import MutationLocked, held
 
 from . import allowlist, firewall, guards, namespace, system, wrappers
 from . import health as health_mod
@@ -91,7 +92,10 @@ def add(
     guards.require_root()
     from .blocklist import add as _add
 
-    _add(domains=domains, group=group, file=file, yes=yes, dry_run=dry_run)
+    with held("blocklist add"):
+        guards.require_unrestricted()
+        guards.require_root()
+        _add(domains=domains, group=group, file=file, yes=yes, dry_run=dry_run)
 
 
 def _require_target(domain: str | None, group: str | None) -> None:
@@ -116,7 +120,10 @@ def block(
     _require_target(domain, group)
     from .blocklist import block as _block
 
-    _block(domain=domain, group=group, yes=yes, dry_run=dry_run)
+    with held("blocklist block"):
+        guards.require_unrestricted()
+        guards.require_root()
+        _block(domain=domain, group=group, yes=yes, dry_run=dry_run)
 
 
 @app.command()
@@ -132,7 +139,10 @@ def unblock(
     _require_target(domain, group)
     from .blocklist import unblock as _unblock
 
-    _unblock(domain=domain, group=group, yes=yes, dry_run=dry_run)
+    with held("blocklist unblock"):
+        guards.require_unrestricted()
+        guards.require_root()
+        _unblock(domain=domain, group=group, yes=yes, dry_run=dry_run)
 
 
 @app.command()
@@ -148,7 +158,10 @@ def remove(
     _require_target(domain, group)
     from .blocklist import remove as _remove
 
-    _remove(domain=domain, group=group, yes=yes, dry_run=dry_run)
+    with held("blocklist remove"):
+        guards.require_unrestricted()
+        guards.require_root()
+        _remove(domain=domain, group=group, yes=yes, dry_run=dry_run)
 
 
 @app.command()
@@ -184,7 +197,10 @@ def purge(
     guards.require_root()
     from .blocklist import purge as _purge
 
-    _purge(all_domains=all_domains, targets=targets, yes=yes)
+    with held("blocklist purge"):
+        guards.require_unrestricted()
+        guards.require_root()
+        _purge(all_domains=all_domains, targets=targets, yes=yes)
 
 
 @app.command()
@@ -248,35 +264,38 @@ def src_add(
     guards.require_unrestricted()
     guards.require_root()
 
-    sources = load_sources()
+    with held("sources add"):
+        guards.require_unrestricted()
+        guards.require_root()
+        sources = load_sources()
 
-    # Check for duplicate URL
-    normalized = url.strip().rstrip("/")
-    for src in sources:
-        if str(src.get("url", "")).rstrip("/") == normalized:
-            opslog.info("Source already exists: %s", src.get("id"))
-            return
+        # Check for duplicate URL
+        normalized = url.strip().rstrip("/")
+        for src in sources:
+            if str(src.get("url", "")).rstrip("/") == normalized:
+                opslog.info("Source already exists: %s", src.get("id"))
+                return
 
-    # Extract ID from URL
-    source_id = _extract_source_id(url)
+        # Extract ID from URL
+        source_id = _extract_source_id(url)
 
-    # Prompt for categories
-    opslog.info("Enter categories (comma-separated, e.g. ads,malware,porn):")
-    cats_input = input("  > ").strip()
-    categories = [c.strip().lower() for c in cats_input.split(",") if c.strip()]
+        # Prompt for categories
+        opslog.info("Enter categories (comma-separated, e.g. ads,malware,porn):")
+        cats_input = input("  > ").strip()
+        categories = [c.strip().lower() for c in cats_input.split(",") if c.strip()]
 
-    new_source = {
-        "id": source_id,
-        "url": url,
-        "categories": categories,
-        "type": "user",
-        "enabled": True,
-    }
+        new_source = {
+            "id": source_id,
+            "url": url,
+            "categories": categories,
+            "type": "user",
+            "enabled": True,
+        }
 
-    sources.append(new_source)
-    save_sources(sources)
-    opslog.info("Added source: %s (%s)", source_id, url)
-    opslog.info("  Run 'netmgr sources update' to download.")
+        sources.append(new_source)
+        save_sources(sources)
+        opslog.info("Added source: %s (%s)", source_id, url)
+        opslog.info("  Run 'netmgr sources update' to download.")
 
 
 @src_app.command("toggle")
@@ -291,17 +310,20 @@ def src_toggle(
     guards.require_unrestricted()
     guards.require_root()
 
-    sources = load_sources()
-    for src in sources:
-        if src.get("id") == source_id:
-            current = src.get("enabled", False)
-            src["enabled"] = not current
-            save_sources(sources)
-            state = "enabled" if not current else "disabled"
-            opslog.info("Source %s: %s", state, source_id)
-            return
+    with held("sources toggle"):
+        guards.require_unrestricted()
+        guards.require_root()
+        sources = load_sources()
+        for src in sources:
+            if src.get("id") == source_id:
+                current = src.get("enabled", False)
+                src["enabled"] = not current
+                save_sources(sources)
+                state = "enabled" if not current else "disabled"
+                opslog.info("Source %s: %s", state, source_id)
+                return
 
-    opslog.info("Source not found: %s", source_id)
+        opslog.info("Source not found: %s", source_id)
 
 
 @src_app.command("update")
@@ -356,7 +378,10 @@ def ex_add(
     guards.require_root()
     from .blocklist import exempt_add as _exempt_add
 
-    _exempt_add(domain=domain, yes=yes, dry_run=dry_run)
+    with held("exempt add"):
+        guards.require_unrestricted()
+        guards.require_root()
+        _exempt_add(domain=domain, yes=yes, dry_run=dry_run)
 
 
 @ex_app.command("remove")
@@ -370,7 +395,10 @@ def ex_remove(
     guards.require_root()
     from .blocklist import exempt_remove as _exempt_remove
 
-    _exempt_remove(domain=domain, yes=yes, dry_run=dry_run)
+    with held("exempt remove"):
+        guards.require_unrestricted()
+        guards.require_root()
+        _exempt_remove(domain=domain, yes=yes, dry_run=dry_run)
 
 
 @ex_app.command("list")
@@ -426,20 +454,29 @@ def ns_status() -> None:
     typer.echo(json.dumps(namespace.status(), indent=2))
 
 
-@ns_app.command("exec")
-def ns_exec(
-    cmd: Annotated[list[str], typer.Argument(help="Command to run in namespace")],
-) -> None:
+@ns_app.command(
+    "exec",
+    context_settings={
+        "ignore_unknown_options": True,
+        "allow_extra_args": True,
+        "allow_interspersed_args": False,
+    },
+)
+def ns_exec(ctx: typer.Context) -> None:
     """Run command in namespace."""
-    namespace.exec_cmd(cmd)
+    raise typer.Exit(namespace.exec_cmd(list(ctx.args)))
 
 
-@ns_app.command("run")
+@ns_app.command(
+    "run",
+    context_settings={
+        "ignore_unknown_options": True,
+        "allow_extra_args": True,
+        "allow_interspersed_args": False,
+    },
+)
 def ns_run(
-    cmd: Annotated[
-        list[str] | None,
-        typer.Argument(help="Command to run in the right network context"),
-    ] = None,
+    ctx: typer.Context,
     list_grants: Annotated[
         bool, typer.Option("--list", help="Show grants table")
     ] = False,
@@ -448,7 +485,9 @@ def ns_run(
     ] = False,
 ) -> None:
     """Run a command in the correct network context for the current mode."""
-    namespace.run_cmd(cmd or [], show_list=list_grants, show_status=status)
+    raise typer.Exit(
+        namespace.run_cmd(list(ctx.args), show_list=list_grants, show_status=status)
+    )
 
 
 # ── exec-grant subcommands (edit unrestricted; deploy/list any mode) ─────────
@@ -617,4 +656,8 @@ def deploy_policies_cmd() -> None:
 
 def main() -> None:
     """CLI entry point — runs the typer app."""
-    app()
+    try:
+        app()
+    except MutationLocked as e:
+        typer.echo(f"Error: {e}", err=True)
+        raise SystemExit(1) from None
