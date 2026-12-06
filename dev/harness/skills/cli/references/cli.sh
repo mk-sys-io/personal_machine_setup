@@ -40,6 +40,16 @@ confirm() {
     case "${answer,,}" in y|yes) return 0 ;; *) return 1 ;; esac
 }
 
+ask_value() {  # $1 question, $2 default, $3 flag, $4 output variable
+    local q=$1 d=$2 flag=$3 out=$4 a=
+    if [[ ! -t 0 ]]; then
+        printf 'error: no TTY; re-run with %s %q\n' "$flag" "$d" >&2
+        return "$EXIT_USAGE"
+    fi
+    read -r -p "$q [$d]: " a || return "$EXIT_USAGE"
+    printf -v "$out" '%s' "${a:-$d}"
+}
+
 require_consent() {
     local question=$1 rc=0
     # YES is a CI convenience, not the documented path (that is --yes).

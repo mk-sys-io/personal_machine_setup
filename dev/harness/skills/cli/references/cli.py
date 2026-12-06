@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
+import signal
 import sys
 from collections.abc import Callable, Sequence
 
@@ -17,10 +19,27 @@ def confirm(question: str) -> bool:
     """Prompt only at a TTY. Enter aborts. Accepts y and yes."""
     if not sys.stdin.isatty():
         return False
+    print(f"{question} [y/N] ", end="", file=sys.stderr, flush=True)
     try:
-        return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+        return input().strip().lower() in ("y", "yes")
     except EOFError:
         return False
+
+
+def ask_value(question: str, default: str, flag: str) -> tuple[str, int | None]:
+    """Value prompt: default in brackets, Enter accepts. None means proceed."""
+    if not sys.stdin.isatty():
+        print(
+            f"error: no TTY; re-run with {flag} {shlex.quote(default)}",
+            file=sys.stderr,
+        )
+        return default, EXIT_USAGE
+    print(f"{question} [{default}]: ", end="", file=sys.stderr, flush=True)
+    try:
+        answer = input().strip()
+    except EOFError:
+        return default, EXIT_USAGE
+    return (answer or default), None
 
 
 def require_consent(args: argparse.Namespace, question: str) -> int | None:
@@ -42,18 +61,22 @@ def emit_json(payload: object) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    common = argparse.ArgumentParser(add_help=False)
+    common = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     common.add_argument("--json", action="store_true", help="machine-readable output")
     common.add_argument("-y", "--yes", action="store_true", help="skip confirmation")
 
-    ap = argparse.ArgumentParser(prog="tool", description="one line")
-    ap.add_argument("--version", action="version", version="tool 0.1.0")
+    ap = argparse.ArgumentParser(
+        prog="tool", description="one line", allow_abbrev=False
+    )
+    # --version: only if derived (git describe); never hand-maintained.
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p = sub.add_parser("show", parents=[common], help="read state")
+    p = sub.add_parser("show", parents=[common], allow_abbrev=False, help="read state")
     p.set_defaults(func=cmd_show)
 
-    p = sub.add_parser("apply", parents=[common], help="change state (mutating)")
+    p = sub.add_parser(
+        "apply", parents=[common], allow_abbrev=False, help="change state (mutating)"
+    )
     p.add_argument(
         "--dry-run", action="store_true", help="print the plan, write nothing"
     )
@@ -81,6 +104,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     args = build_parser().parse_args(argv)
     func: Callable[[argparse.Namespace], int] = args.func
     return func(args)
