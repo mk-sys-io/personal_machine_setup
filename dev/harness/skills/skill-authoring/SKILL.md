@@ -23,8 +23,8 @@ A skill is judgment loaded on trigger. It is not a tutorial and not a reference 
 
 ## Split
 
-- Body ≤ 40 lines. Format rules, spec tables and links go in `references/format.md`, linked from the body, one level deep.
-- Over the limit, move content to a reference — never delete a fragile line to fit.
+- Body ≤ 40 lines. Format rules, limits, the self-check and links live in `references/format.md`, linked from the body, one level deep.
+- Over-limit triage: trim → reference (reversible detail only) → split by trigger → ask. Never delete a fragile line to fit; never exceed silently; never pad to the cap.
 - Reference files over 100 lines get a table of contents.
 
 ## Non-negotiables
@@ -39,11 +39,5 @@ A skill is judgment loaded on trigger. It is not a tutorial and not a reference 
 - Cut explanation and derived; merge duplicates; keep fragile lines verbatim however long they are.
 - For each judgment line ask: "Would the model get this wrong without it?" No → cut. Unsure → keep.
 - Re-read after cutting and confirm every failure mode still has a guard; restore any guard the cut removed.
+- Report both counters before and after; a whole-skill overflow that survives trimming means the skill is too broad, not too detailed.
 - Report findings as `file:line` + defect + fix, not as rewritten prose.
-
-## Self-check before you finish
-
-- Body ≤ 40 lines (`sed -n '/^# /,$p' SKILL.md | wc -l`); whole skill ≤ 140 (`cat SKILL.md references/*.md | wc -l`).
-- Description names a trigger (and an exclusion only where an adjacent task would otherwise match), with no "I can help" / "you can use".
-- No derived counts, dates or version numbers in the body.
-- Every reference file is linked from the body and sits one level deep.

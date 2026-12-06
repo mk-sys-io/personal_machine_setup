@@ -28,6 +28,13 @@ Reference only. Read when creating or reviewing a skill, or before committing a 
 - Anthropic: body <500 lines / <5k tokens; references one level deep; a TOC for reference files longer than 100 lines (skill-creator says 300). The 100 is a tripwire for adding navigation, not a size limit — reference files have no stated ceiling.
 - No validator exists in this repo and OpenCode V2 does not enforce these rules. You are the check.
 
+## Self-check before you finish
+
+- Body ≤ 40 lines (`sed -n '/^# /,$p' SKILL.md | wc -l`); whole skill ≤ 140 (`cat SKILL.md references/*.md | wc -l`).
+- Description names a trigger (and an exclusion only where an adjacent task would otherwise match), with no "I can help" / "you can use".
+- No derived counts, dates or version numbers in the body.
+- Every reference file is linked from the body and sits one level deep.
+
 ## Sources
 
 - <https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices>
