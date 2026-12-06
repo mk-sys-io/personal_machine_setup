@@ -11,7 +11,8 @@ description: Load before creating, changing, or auditing a command-line tool's i
 - ≥2 actions on one noun ⇒ subcommands. Otherwise flags. One grammar only, kebab-case.
 - Defaults cover the common path; no required flag for it.
 - Mutating verbs are explicit (`apply`, `destroy`); default is read-only, or `--dry-run` that runs the real path. A mutator takes one exclusive `flock` on shared state before its first read-modify-write, after any self-elevation, and holds it until exit; a concurrent run exits 1 naming the holder. Read-only subcommands never lock.
-- Copy `references/cli.py` or `references/cli.sh`; do not hand-roll a parser. Lint: `python-lint` / `shellcheck`.
+- Start from `references/cli.py` (stdlib argparse) or `references/cli.sh`; do not hand-roll a parser. Lint: `python-lint` / `shellcheck`.
+- Click/Typer only where the codebase already uses it or the tool is packaged with the dependency declared; never in installers, bootstrap, or recovery paths.
 
 ## Audience
 

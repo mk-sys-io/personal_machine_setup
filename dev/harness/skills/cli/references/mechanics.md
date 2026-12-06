@@ -5,10 +5,10 @@ The interface rules are in `conventions.md`; only the mechanisms differ.
 | Concern | Python | bash |
 | --- | --- | --- |
 | non-TTY guard | `sys.stdin.isatty()` | `[ -t 0 ]` |
-| parser | `argparse`, `parents=[common]`; `metavar=` on subparsers | `while [ $# -gt 0 ]; do case $1 in …` (long flags); `getopts` short-only |
-| exit | `return int` from `main`, `sys.exit(main())` | explicit `exit N`; `local rc=$?` after a call you must inspect |
-| SIGINT | `KeyboardInterrupt` | `trap 'exit 130' INT TERM`, `trap cleanup EXIT` |
-| prompt | `input()` + `EOFError` | `read -r` + `\|\| rc=$?`; never `read -p` under `sh` |
+| parser | `argparse` (default); Click/Typer per `SKILL.md`; `parents=[common]`; `metavar=` on subparsers | `while [ $# -gt 0 ]; do case $1 in …` (long flags); `getopts` short-only |
+| exit | `return int` from `main`, `sys.exit(main())`; `typer.Exit(code=N)` / `ctx.exit(N)` | explicit `exit N`; `local rc=$?` after a call you must inspect |
+| SIGINT | `KeyboardInterrupt` (`BaseException`); Click→1 + `Aborted!`, Typer→silent 130: set 130 | `trap 'exit 130' INT TERM`, `trap cleanup EXIT` |
+| prompt | `input()` + `EOFError`; `typer.confirm`/`click.confirm` still need the `isatty` guard | `read -r` + `\|\| rc=$?`; never `read -p` under `sh` |
 | JSON | `json.dumps` | `jq -n` if present, else a pre-serialized `printf` |
 | colour | `isatty` + `NO_COLOR` | `[ -t 1 ]` + `${NO_COLOR:-}` |
 | secrets | `getpass` | `read -rs` |

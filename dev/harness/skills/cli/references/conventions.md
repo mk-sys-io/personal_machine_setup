@@ -19,7 +19,7 @@ outside the tool's tier is not a finding.
 | config precedence | S P | flags > env > project > user > defaults, documented. `I`: flags + one env var |
 | rename or repurpose a flag | P | alias + deprecation, never two meanings. `I`: rename, grep the callers |
 | success / failure / usage (run) | I S P | 0 / 1 / 2 only |
-| SIGINT (handoff) | I S P | 130, cleanup done |
+| SIGINT (handoff) | I S P | 130, cleanup done, no traceback except `--debug`, terminal restored, second press force-quits |
 | error path returning 0 | I S P | none |
 | data vs messaging | I S P | data stdout only; logs, progress, prompts, errors stderr |
 | `--json` | S P | present when a program consumes output, one document on stdout. `I`: only if consumed |
