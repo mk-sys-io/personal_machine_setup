@@ -57,7 +57,7 @@ outside the tool's tier is not a finding.
 - `P`-only omissions on a `published` tool are MEDIUM; at `I` they are absent.
 - CRITICAL keeps its bar at every tier, as defined in `SKILL.md`.
 
-## Hand-off probes (operator runs)
+## Hand-off probes (operator runs; read-only probes may share one scratch script + `.txt`)
 
 ```text
 tool --help; tool <sub> -h; tool --version; tool nope
