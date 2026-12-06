@@ -51,9 +51,12 @@ def nft_rule_count() -> int:
         # treat as a template action.
         ports = ", ".join(p.strip() for p in NFT_DNS_PORTS.split(",") if p.strip())
         pattern = (
-            "skuid\\s+" + re.escape(USER_UID)
+            "skuid\\s+"
+            + re.escape(USER_UID)
             + "\\s+(?:udp|tcp)\\s+dport\\s*\\{"
-            + "\\s*" + re.escape(ports) + "\\s*\\}\\s*drop"
+            + "\\s*"
+            + re.escape(ports)
+            + "\\s*\\}\\s*drop"
         )
         return len(re.findall(pattern, r.stdout))
     except (subprocess.SubprocessError, OSError):
@@ -100,8 +103,11 @@ def check_dns_leak(mode: str) -> bool:
 
 def check_root_dns() -> bool:
     try:
-        r = run(["timeout", "5", "getent", "hosts", DNS_TEST_DOMAIN],
-                timeout=10, check=False)
+        r = run(
+            ["timeout", "5", "getent", "hosts", DNS_TEST_DOMAIN],
+            timeout=10,
+            check=False,
+        )
         return r.returncode == 0
     except (subprocess.SubprocessError, OSError):
         return False
@@ -110,6 +116,7 @@ def check_root_dns() -> bool:
 def check_all(mode: str | None = None) -> dict[str, bool]:
     if mode is None:
         from mode import read
+
         mode = read()
 
     results = {
@@ -120,11 +127,16 @@ def check_all(mode: str | None = None) -> dict[str, bool]:
         "root_dns": check_root_dns(),
     }
 
+    return results
+
+
+def report(results: dict[str, bool]) -> None:
+    """Print one PASS/FAIL line per check to stdout + mirror to the file log."""
     for name, passed in results.items():
         status = "PASS" if passed else "FAIL"
         if name == "dns_leak":
-            opslog.info("%s: %s (%s)", name, status, DNS_TEST_DOMAIN)
+            line = f"{name}: {status} ({DNS_TEST_DOMAIN})"
         else:
-            opslog.info("%s: %s", name, status)
-
-    return results
+            line = f"{name}: {status}"
+        print(line)
+        opslog.debug(line)

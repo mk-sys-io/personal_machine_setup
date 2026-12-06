@@ -5,6 +5,7 @@ files are edited repo-first (ARK_REPO_ETC_PATH), then synced to live and
 regenerated.  The registry module has been removed; all upstream tracking
 is driven by sources.json.
 """
+
 from __future__ import annotations
 
 import glob
@@ -12,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import sys
 
 import opslog
 
@@ -93,7 +95,8 @@ def _count_file_domains(filepath: str) -> int:
 def _confirm(prompt: str, *, default: bool = False) -> bool:
     """Prompt for confirmation. Default decides the bare-Enter answer."""
     suffix = " [Y/n]: " if default else " [y/N]: "
-    answer = input(prompt + suffix).strip().lower()
+    print(prompt + suffix, end="", file=sys.stderr)
+    answer = input().strip().lower()
     if not answer:
         return default
     return answer in ("y", "yes")
@@ -194,7 +197,11 @@ def _insert_domains(lines: list[str], group_name: str, added: list[str]) -> list
     new_lines = list(lines)
     if idx is not None:
         k = idx + 1
-        while k < len(new_lines) and new_lines[k].strip() and not new_lines[k].strip().startswith("#"):
+        while (
+            k < len(new_lines)
+            and new_lines[k].strip()
+            and not new_lines[k].strip().startswith("#")
+        ):
             k += 1
         new_lines[k:k] = [f"{d}\n" for d in added]
         return new_lines
@@ -240,13 +247,15 @@ def _resolve_add_group(lines: list[str], group: str | None, yes: bool) -> str:
     for i, g in enumerate(existing, 1):
         opslog.info("  %d. %s", i, g)
     opslog.info("  %d. Create new...", len(existing) + 1)
-    raw = input("\nSelect number or type a name: ").strip()
+    print("\nSelect number or type a name: ", end="", file=sys.stderr)
+    raw = input().strip()
     if raw.isdigit():
         n = int(raw)
         if 1 <= n <= len(existing):
             return existing[n - 1]
         if n == len(existing) + 1:
-            name = input("New group name: ").strip()
+            print("New group name: ", end="", file=sys.stderr)
+            name = input().strip()
             if name:
                 return name
             raise BlocklistError("No group name given.")
@@ -291,7 +300,8 @@ def _prompt_selection(
             f"{count:,}",
         )
 
-    raw: str = input("\nEnter number(s) to purge (e.g. 1 3): ").strip()
+    print("\nEnter number(s) to purge (e.g. 1 3): ", end="", file=sys.stderr)
+    raw: str = input().strip()
     if not raw:
         raise BlocklistError("Purge cancelled.")
 
@@ -346,7 +356,11 @@ def purge(
                     raise BlocklistError(f"invalid position: {num}")
                 selected.append(matches[0])
             else:
-                matches = [s for _, s, _ in purge_list if str(s.get("id", "")).startswith(target)]
+                matches = [
+                    s
+                    for _, s, _ in purge_list
+                    if str(s.get("id", "")).startswith(target)
+                ]
                 if not matches:
                     raise BlocklistError(f"no source with id prefix '{target}'")
                 if len(matches) > 1:
@@ -414,7 +428,9 @@ def add(
         raise BlocklistError("No domains to add.")
 
     lines = _repo_file("blocklist-custom.txt")
-    active = {_normalize_line(line) for line in lines if not line.lstrip().startswith("#")}
+    active = {
+        _normalize_line(line) for line in lines if not line.lstrip().startswith("#")
+    }
     commented = {
         _normalize_line(line)
         for line in lines
@@ -513,8 +529,10 @@ def block(
         opslog.info("Already blocked: %s", target or group)
         return
 
-    if not yes and not dry_run and not _confirm(
-        f"Block '{target or group}'?", default=False
+    if (
+        not yes
+        and not dry_run
+        and not _confirm(f"Block '{target or group}'?", default=False)
     ):
         opslog.info("Block cancelled.")
         return
@@ -581,8 +599,12 @@ def unblock(
         opslog.info("Already unblocked: %s", target or group)
         return
 
-    if not yes and not dry_run and not _confirm(
-        f"Unblock '{target or group}'? (comment out + exclude)", default=False
+    if (
+        not yes
+        and not dry_run
+        and not _confirm(
+            f"Unblock '{target or group}'? (comment out + exclude)", default=False
+        )
     ):
         opslog.info("Unblock cancelled.")
         return
@@ -634,9 +656,13 @@ def remove(
         return
 
     scope = f" and {len(targets) - 1} other entr{'ies' if len(targets) > 2 else 'y'}"
-    if not yes and not dry_run and not _confirm(
-        f"Permanently delete '{target or group}'{'' if len(targets) == 1 else scope}?",
-        default=False,
+    if (
+        not yes
+        and not dry_run
+        and not _confirm(
+            f"Permanently delete '{target or group}'{'' if len(targets) == 1 else scope}?",
+            default=False,
+        )
     ):
         opslog.info("Remove cancelled.")
         return
@@ -650,7 +676,9 @@ def remove(
     keep = [line for i, line in enumerate(lines) if i not in remove_idx]
     if group is not None:
         keep = _prune_empty_group(keep, group)
-    if not any(stripped and not stripped.startswith("#") for stripped in map(str.strip, keep)):
+    if not any(
+        stripped and not stripped.startswith("#") for stripped in map(str.strip, keep)
+    ):
         keep = [CUSTOM_HEADER]
 
     _snapshot("blocklist-custom.txt")
@@ -703,8 +731,10 @@ def exempt_add(domain: str, *, yes: bool = False, dry_run: bool = False) -> None
             f"No parent wildcard covers {d} -- exception would have no effect"
         )
 
-    if not yes and not dry_run and not _confirm(
-        f"Exempt {d} (overrides {parent} wildcard)?", default=False
+    if (
+        not yes
+        and not dry_run
+        and not _confirm(f"Exempt {d} (overrides {parent} wildcard)?", default=False)
     ):
         opslog.info("Exempt add cancelled.")
         return
@@ -730,8 +760,10 @@ def exempt_remove(domain: str, *, yes: bool = False, dry_run: bool = False) -> N
         opslog.info("Not exempted: %s", d)
         return
 
-    if not yes and not dry_run and not _confirm(
-        f"Remove exemption for {d}?", default=False
+    if (
+        not yes
+        and not dry_run
+        and not _confirm(f"Remove exemption for {d}?", default=False)
     ):
         opslog.info("Exempt remove cancelled.")
         return
@@ -870,7 +902,9 @@ def stats() -> None:
             hosts_count,
         )
     opslog.info(
-        "\n  Total: %d domains across %d file(s)", total, len(upstream) + (1 if has_custom else 0)
+        "\n  Total: %d domains across %d file(s)",
+        total,
+        len(upstream) + (1 if has_custom else 0),
     )
 
 

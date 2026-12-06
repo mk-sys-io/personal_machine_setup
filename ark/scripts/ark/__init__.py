@@ -14,6 +14,7 @@ import opslog
 # ── Constants ─────────────────────────────────────────────────────────────────
 
 ARK_DATA_DIR = "{{ .Env.ARK_DATA_PATH }}"
+ARK_VERSION = "2.0.0"
 TLE_TIMEOUT = 300
 STATE_FILE = f"{ARK_DATA_DIR}/state/enable.json"
 # Abort-gate evidence. Neither file is immutable, appears in abort's
@@ -279,14 +280,14 @@ def reboot_with_countdown(delay: int = 10, *, force: bool = False) -> None:
     reaching this point — cancelling the reboot would leave the system in a
     half-applied state that is worse than rebooting.
     """
-    print()
-    print("============================================")
-    print(f"  Rebooting in {delay} seconds...")
-    print("============================================")
+    print(file=sys.stderr)
+    print("============================================", file=sys.stderr)
+    print(f"  Rebooting in {delay} seconds...", file=sys.stderr)
+    print("============================================", file=sys.stderr)
     for remaining in range(delay, 0, -1):
-        print(f"  {remaining}...", end="\r", flush=True)
+        print(f"  {remaining}...", end="\r", flush=True, file=sys.stderr)
         time.sleep(1)
-    print()
+    print(file=sys.stderr)
 
     # Persist brightness so systemd-backlight restores the correct level on
     # next boot.  Belt-and-suspenders: systemctl reboot also triggers

@@ -241,6 +241,9 @@ def cmd_status(args: argparse.Namespace) -> int:
     try:
         current_mode = mode.read()
     except mode.ModeError as e:
+        if args.json:
+            print(json.dumps({"ok": False, "error": str(e)}, indent=2))
+            return 1
         _render_status_text(
             {k: [] for k, _ in _STATUS_SECTIONS}
             | {
@@ -253,7 +256,6 @@ def cmd_status(args: argparse.Namespace) -> int:
             {"pass": 0, "warn": 0, "fail": 1, "info": 0},
             checked_at=checked_at,
             color=sys.stdout.isatty() and not args.plain,
-            verbose=args.verbose,
         )
         return 1
 
@@ -818,7 +820,6 @@ def cmd_status(args: argparse.Namespace) -> int:
             summary,
             checked_at=checked_at,
             color=sys.stdout.isatty() and not args.plain,
-            verbose=args.verbose,
         )
     return 1 if summary["fail"] else 0
 
@@ -831,7 +832,6 @@ def _render_status_text(
     *,
     checked_at: str,
     color: bool,
-    verbose: bool,
 ) -> None:
     total = sum(summary.values())
     need = summary["fail"] + summary["warn"]

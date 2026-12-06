@@ -8,7 +8,7 @@ import opslog
 from cask import lib
 from cask.lib import CaskError
 
-from ark import ARK_DATA_DIR, LOG_COMMANDS
+from ark import ARK_DATA_DIR, ARK_VERSION, LOG_COMMANDS
 from ark.abort import run as cmd_abort_run
 from ark.disable import cmd_disable
 from ark.enable import cmd_enable
@@ -23,6 +23,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Ark — network-mode and credential CLI"
     )
+    parser.add_argument("--version", action="version", version=f"ark {ARK_VERSION}")
     subs = parser.add_subparsers(dest="command")
     subs.add_parser("enable", help="Enable focused mode")
     subs.add_parser("disable", help="Disable focused mode")
@@ -51,9 +52,11 @@ def main() -> None:
     )
 
     args = parser.parse_args()
+    if getattr(args, "json", False) and getattr(args, "verbose", False):
+        parser.error("--json and --verbose are mutually exclusive")
     if not args.command:
-        parser.print_help()
-        sys.exit(1)
+        parser.print_help(sys.stderr)
+        sys.exit(2)
 
     if os.geteuid() != 0:
         sys.exit("Error: ark requires root\n  Run: sudo ark <command>")
@@ -62,7 +65,8 @@ def main() -> None:
     # need a terminal; `logs` and `status` are read-only and are the headless
     # post-mortem / status tools, so they are exempt.
     if args.command not in ("logs", "status") and not sys.stdin.isatty():
-        sys.exit("Error: ark requires an interactive terminal")
+        print("Error: ark requires an interactive terminal", file=sys.stderr)
+        sys.exit(2)
 
     try:
         if args.command in MUTATORS:
@@ -97,9 +101,9 @@ def _dispatch(args: argparse.Namespace) -> None:
     try:
         {"enable": cmd_enable, "disable": cmd_disable}[args.command]()
     except KeyboardInterrupt:
-        print("\nCancelled.")
-        opslog.end_session(args.command, "FAILED")
-        sys.exit(0)
+        print("\nCancelled.", file=sys.stderr)
+        opslog.end_session(args.command, "CANCELLED")
+        sys.exit(130)  # 130 = 128 + SIGINT
     except CaskError as e:
         opslog.end_session(args.command, "FAILED")
         sys.exit(f"Error: {e}")

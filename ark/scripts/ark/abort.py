@@ -91,8 +91,9 @@ class AbortError(ArkError):
 
 def _confirm(prompt: str, *, default: bool = False) -> bool:
     """y/N prompt. KeyboardInterrupt propagates; EOF falls back to default."""
+    print(prompt, end="", file=sys.stderr)
     try:
-        answer = input(prompt).strip().lower()
+        answer = input().strip().lower()
     except EOFError:
         return default
     if answer in ("y", "yes"):
@@ -377,11 +378,14 @@ def run(args: argparse.Namespace) -> int:
         opslog.set_step("Restore prep")
         restore_prep()
 
-        print(f"Abort will restore snapshot: {state['snapshot_id']}")
-        print("This will roll back root password, sudo, configs, and mode.")
+        print(f"Abort will restore snapshot: {state['snapshot_id']}", file=sys.stderr)
+        print(
+            "This will roll back root password, sudo, configs, and mode.",
+            file=sys.stderr,
+        )
         if not _confirm("Proceed? [y/N] ", default=False):
-            print("Cancelled.")
-            opslog.end_session("abort", "FAILED")
+            print("Cancelled.", file=sys.stderr)
+            opslog.end_session("abort", "CANCELLED")
             return 1
 
         opslog.set_step("PostgreSQL quiesce")
@@ -403,7 +407,7 @@ def run(args: argparse.Namespace) -> int:
         print(f"Error: {e}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        opslog.end_session("abort", "FAILED")
+        opslog.end_session("abort", "CANCELLED")
         print("\nCancelled.", file=sys.stderr)
-        return 1
+        return 130
     return 1  # unreachable — restore() raises on any return

@@ -171,7 +171,8 @@ def run_cmd(
         sys.stderr.write(
             "opencode will run without network namespace (internet access blocked)\n"
         )
-        answer = input("Continue without namespace? [y/N]: ")
+        sys.stderr.write("Continue without namespace? [y/N]: ")
+        answer = input()
         if answer.strip().lower().startswith("y"):
             return subprocess.run(cmd, check=False).returncode
         raise NamespaceError("aborted — namespace required in locked mode")
@@ -248,7 +249,7 @@ def _probe_user_bin(name: str, *, resolve: bool) -> str | None:
 
 
 def _warn_path_shadow(name: str) -> None:
-    """Report-only PATH check for a thin grant after `add` (plan §3)."""
+    """Report-only PATH check for a thin grant after `add`."""
     winner = _probe_user_bin(name, resolve=False)
     if winner is None or winner == f"{wrappers.SHIM_DIR}/{name}":
         print("PATH check: shim wins — no edit needed")
@@ -271,7 +272,7 @@ def add_grant(binary: str) -> None:
     Resolves the binary (see wrappers.resolve_binary), appends `path` to the
     deployed allowlist atomically (root:root 0644), regenerates shims, and
     prints the line to sync into etc/ark/netns-exec-allowlist.txt. Thin grants
-    get a report-only PATH probe (§3): if the bare NAME is missing from the
+    get a report-only PATH probe: if the bare NAME is missing from the
     canonical PATH (e.g. opencode lives only at ~/.opencode/bin), it falls back
     to the probe's `command -v` for the full path; if the winning executable
     shadows the /usr/local/bin shim, a warning is printed.

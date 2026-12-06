@@ -3,6 +3,7 @@
 Downloads from sources.json into focused/upstream/{source_id}.txt.
 Supports hosts, plain-domain, and ABP input formats.
 """
+
 from __future__ import annotations
 
 import glob
@@ -49,7 +50,11 @@ def extract_zip(raw_bytes: bytes) -> str:
     with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
         for name in zf.namelist():
             lower = name.lower()
-            if lower.endswith((".txt", ".hosts", ".conf")) or "host" in lower or "domain" in lower:
+            if (
+                lower.endswith((".txt", ".hosts", ".conf"))
+                or "host" in lower
+                or "domain" in lower
+            ):
                 return zf.read(name).decode("utf-8", errors="replace")
         return zf.read(zf.namelist()[0]).decode("utf-8", errors="replace")
 
@@ -71,7 +76,13 @@ def _extract_source_id(url: str) -> str:
         return hashlib.sha256(url.encode()).hexdigest()[:12]
 
     # Drop trailing common filenames
-    if path_parts[-1] in ("hosts", "domains.txt", "domains", "blocklist.txt", "blocklist"):
+    if path_parts[-1] in (
+        "hosts",
+        "domains.txt",
+        "domains",
+        "blocklist.txt",
+        "blocklist",
+    ):
         path_parts = path_parts[:-1]
 
     if path_parts:
@@ -146,12 +157,7 @@ def _load_sources() -> list[dict[str, object]]:
     return data.get("sources", [])
 
 
-def download(
-    urls: list[str] | None = None,
-    *,
-    force: bool = False,
-    name: str | None = None,
-) -> None:
+def download(urls: list[str] | None = None, *, name: str | None = None) -> None:
     """Download upstream blocklist(s).
 
     If urls is provided, downloads those specific URLs (legacy mode).
@@ -161,16 +167,15 @@ def download(
     a failed fetch keeps the previous file. This is a deliberate exception
     to the repo's idempotent deploy model: install.py runs infrequently, so
     every run re-pulls the latest data (see deploy_blocklist in
-    lib/61-ark-policy.py). ``force`` is accepted for CLI compatibility and has no
-    effect. Upstream files for sources no longer enabled in sources.json are
-    pruned so they stop being merged.
+    lib/61-ark-policy.py). Upstream files for sources no longer enabled in
+    sources.json are pruned so they stop being merged.
     """
     ensure_upstream_dir()
 
     if urls:
         # Legacy single-URL mode (used by netmgr download <url>)
         for url in urls:
-            _download_single_url(url, force=force, name=name)
+            _download_single_url(url, name=name)
         return
 
     # sources.json mode
@@ -216,11 +221,10 @@ def download(
         opslog.info("Download complete. Run 'netmgr generate' to rebuild blocklist.")
 
 
-def _download_single_url(url: str, *, force: bool = False, name: str | None = None) -> None:
+def _download_single_url(url: str, *, name: str | None = None) -> None:
     """Download a single URL and save to upstream/.
 
     Always refreshes the file; a failed fetch keeps the previous one.
-    ``force`` is accepted for CLI compatibility and has no effect.
     """
     ensure_upstream_dir()
 

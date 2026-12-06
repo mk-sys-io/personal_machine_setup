@@ -243,34 +243,45 @@ def store_cask_metadata(duration: str) -> None:
 
 
 def prompt_duration() -> str:
-    print("Select timelock duration:")
-    print("  1) 30 minutes")
-    print("  2) 1 hour")
-    print("  3) 3 hours")
-    print("  4) 1 day")
-    print("  5) 3 days")
-    print("  6) 7 days")
-    print("  7) Custom (e.g. 30m, 4h, 7d)")
+    print("Select timelock duration:", file=sys.stderr)
+    print("  1) 30 minutes", file=sys.stderr)
+    print("  2) 1 hour", file=sys.stderr)
+    print("  3) 3 hours", file=sys.stderr)
+    print("  4) 1 day", file=sys.stderr)
+    print("  5) 3 days", file=sys.stderr)
+    print("  6) 7 days", file=sys.stderr)
+    print("  7) Custom (e.g. 30m, 4h, 7d)", file=sys.stderr)
     try:
         choice = input().strip()
-    except (EOFError, KeyboardInterrupt):
-        print("\nCancelled.")
+    except KeyboardInterrupt:
+        print("\nCancelled.", file=sys.stderr)
         opslog.end_session(_signal_component, "CANCELLED")
-        sys.exit(0)
+        sys.exit(130)
+    except EOFError:
+        print("\nCancelled.", file=sys.stderr)
+        opslog.end_session(_signal_component, "CANCELLED")
+        sys.exit(1)
 
     durations = {"1": "30m", "2": "1h", "3": "3h", "4": "1d", "5": "3d", "6": "7d"}
     if choice in durations:
         return durations[choice]
 
     if choice == "7":
+        print(
+            "Enter duration (e.g. 30m, 4h, 7d — case sensitive, no capitals): ",
+            end="",
+            file=sys.stderr,
+        )
         try:
-            dur = input(
-                "Enter duration (e.g. 30m, 4h, 7d — case sensitive, no capitals): "
-            ).strip()
-        except (EOFError, KeyboardInterrupt):
-            print("\nCancelled.")
+            dur = input().strip()
+        except KeyboardInterrupt:
+            print("\nCancelled.", file=sys.stderr)
             opslog.end_session(_signal_component, "CANCELLED")
-            sys.exit(0)
+            sys.exit(130)
+        except EOFError:
+            print("\nCancelled.", file=sys.stderr)
+            opslog.end_session(_signal_component, "CANCELLED")
+            sys.exit(1)
         if re.match(r"^\d+[mhd]$", dur):
             return dur
         print("Error: invalid format. Use e.g. 30m, 4h, 7d", file=sys.stderr)
@@ -278,9 +289,9 @@ def prompt_duration() -> str:
         sys.exit(1)
 
     if not choice:
-        print("Cancelled.")
+        print("Cancelled.", file=sys.stderr)
         opslog.end_session(_signal_component, "CANCELLED")
-        sys.exit(0)
+        sys.exit(1)
     else:
         print("Invalid choice", file=sys.stderr)
         opslog.end_session(_signal_component, "FAILED")

@@ -271,9 +271,9 @@ def cmd_disable() -> None:
         opslog.end_session("disable", "FAILED")
         sys.exit(f"Error: {e}")
     except KeyboardInterrupt:
-        opslog.end_session("disable", "FAILED")
+        opslog.end_session("disable", "CANCELLED")
         print("\nCancelled.", file=sys.stderr)
-        sys.exit(0)
+        sys.exit(130)
 
 
 def _run_disable() -> None:

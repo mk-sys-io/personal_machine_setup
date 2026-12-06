@@ -58,7 +58,7 @@ def _check_dns_health() -> None:
 
 
 def validate(mode: str) -> list[str]:
-    """Real pre-deploy validation (audit H8): nft -c -f on the deployed config
+    """Real pre-deploy validation: nft -c -f on the deployed config
     + dnsmasq --test on the generated DNS config. Returns error strings (empty
     on success). Consumed by the CLI `validate` command."""
     errors: list[str] = []

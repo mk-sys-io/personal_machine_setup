@@ -44,8 +44,9 @@ class _EnableError(ArkError):
 
 def _confirm(prompt: str, *, default: bool = False) -> bool:
     """y/N prompt. KeyboardInterrupt propagates; EOF falls back to default."""
+    print(prompt, end="", file=sys.stderr)
     try:
-        answer = input(prompt).strip().lower()
+        answer = input().strip().lower()
     except EOFError:
         return default
     if answer in ("y", "yes"):
@@ -212,9 +213,9 @@ def cmd_enable() -> None:
         opslog.end_session("enable", "FAILED")
         sys.exit(f"Error: {e}\n  Run: ark abort to roll back (gate still armed)")
     except KeyboardInterrupt:
-        opslog.end_session("enable", "FAILED")
+        opslog.end_session("enable", "CANCELLED")
         print("\nCancelled.", file=sys.stderr)
-        sys.exit(0)
+        sys.exit(130)
 
 
 def _run_enable() -> None:
@@ -269,45 +270,50 @@ def _run_enable() -> None:
 
     # ── Phase 2 — Confirmations + snapshot + state file ───────────────────────
     opslog.set_step("Impact confirmation")
-    print("\n  Enable Focus Mode\n")
-    print("  State: unrestricted -> focused\n")
-    print("  This will:")
-    print(f"    - Remove sudo access for {user}")
-    print("    - Deploy browser policies (Chrome)")
-    print("    - Deploy bookmarks")
-    print("    - Configure dnsmasq allowlist (focused)")
-    print("    - Apply nftables firewall rules (focused)")
-    print("    - Randomize the Headwind admin password")
-    print("    - Lock host-side ADB access")
-    print("    - Quiesce PostgreSQL for the snapshot")
-    print("    - Cask system credentials with TLE")
+    print("\n  Enable Focus Mode\n", file=sys.stderr)
+    print("  State: unrestricted -> focused\n", file=sys.stderr)
+    print("  This will:", file=sys.stderr)
+    print(f"    - Remove sudo access for {user}", file=sys.stderr)
+    print("    - Deploy browser policies (Chrome)", file=sys.stderr)
+    print("    - Deploy bookmarks", file=sys.stderr)
+    print("    - Configure dnsmasq allowlist (focused)", file=sys.stderr)
+    print("    - Apply nftables firewall rules (focused)", file=sys.stderr)
+    print("    - Randomize the Headwind admin password", file=sys.stderr)
+    print("    - Lock host-side ADB access", file=sys.stderr)
+    print("    - Quiesce PostgreSQL for the snapshot", file=sys.stderr)
+    print("    - Cask system credentials with TLE", file=sys.stderr)
     print(
         f"    - Blocklist: {counts['custom']} custom, "
         f"{counts['upstream']} upstream ({counts['sources']} sources), "
-        f"{counts['exemptions']} exemptions"
+        f"{counts['exemptions']} exemptions",
+        file=sys.stderr,
     )
-    print("    - Reboot\n")
+    print("    - Reboot\n", file=sys.stderr)
     opslog.warn(
         "After enabling, blocklist sources cannot be modified "
         "until the timelock expires (netmgr sources/blocklist edits "
         "are unrestricted-only)"
     )
     if not _confirm("  Proceed? [y/N] ", default=False):
-        opslog.end_session("enable", "FAILED")
-        sys.exit(0)
+        opslog.end_session("enable", "CANCELLED")
+        sys.exit(1)
 
     # ── Phase 3 — Final confirmation (point of no return) ─────────────────────
     opslog.set_step("Final confirmation")
     duration = lib.prompt_duration()
     while True:
-        print("\n============================================")
-        print("  Root password will be randomized and encrypted with TLE.")
-        print(f"  Encryption time: {duration}")
-        print("  1) Proceed")
-        print("  2) Change encryption time")
-        print("  3) Abort")
+        print("\n============================================", file=sys.stderr)
+        print(
+            "  Root password will be randomized and encrypted with TLE.",
+            file=sys.stderr,
+        )
+        print(f"  Encryption time: {duration}", file=sys.stderr)
+        print("  1) Proceed", file=sys.stderr)
+        print("  2) Change encryption time", file=sys.stderr)
+        print("  3) Abort", file=sys.stderr)
+        print("  Choice: ", end="", file=sys.stderr)
         try:
-            choice = input("  Choice: ").strip()
+            choice = input().strip()
         except EOFError:
             choice = "3"
         if choice == "1":
@@ -317,8 +323,8 @@ def _run_enable() -> None:
             continue
         if choice == "3":
             opslog.end_session("enable", "CANCELLED")
-            sys.exit(0)
-        print("  Invalid choice")
+            sys.exit(1)
+        print("  Invalid choice", file=sys.stderr)
 
     # ── Phase 4 — Quiesce PostgreSQL, snapshot, arm the gate ──────────────────
     opslog.set_step("PostgreSQL quiesce")
