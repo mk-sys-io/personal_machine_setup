@@ -26,12 +26,12 @@
       "note": "GMS app; package ID stable across GMS-licensed devices, but may be absent on non-GMS/AOSP builds where OEM ships com.android.calendar or a vendor calendar"
     },
     {
-      "pkg": "com.google.android.apps.messaging",
-      "name": "Messages",
+      "pkg": "com.android.vending",
+      "name": "Play Store",
       "kind": "keep_system",
       "action": 1,
       "show_icon": true,
-      "note": "SMS role holder (android.app.role.SMS); preinstalled GMS system app updated via Play (installer com.android.vending); live-confirmed 2026-11-28."
+      "note": "Preinstalled GMS system app (profile/packages-system.txt:66); updated APK lives in /data/app (packages-f.txt:72). Update/install channel for GMS apps."
     },
     {
       "pkg": "com.x8bit.bitwarden",
@@ -120,12 +120,28 @@
       "note": "Not user-facing by design (no launcher icon); still available for captive-portal sign-in"
     },
     {
+      "pkg": "android",
+      "name": "Android framework (system UI)",
+      "kind": "keep_system",
+      "action": 1,
+      "show_icon": false,
+      "note": "Android framework package (framework-res.apk, UID 1000). Headwind default-deny blocks it as an unknown foreground package, which breaks the system share sheet (android/com.android.internal.app.ChooserActivity) - observed 2026-12-05: 'package android blocked'. Keep allowed; no launcher icon exists. Never hide/uninstall."
+    },
+    {
       "pkg": "com.android.settings",
       "name": "Settings",
       "kind": "keep_system",
       "action": 1,
       "show_icon": true,
       "note": "AOSP package retained by XOS (TranSettings.apk); live ADB: /system_ext/priv-app/TranSettings/TranSettings.apk; profile/packages-f.txt:216"
+    },
+    {
+      "pkg": "com.android.settings.intelligence",
+      "name": "Settings Intelligence",
+      "kind": "keep_system",
+      "action": 1,
+      "show_icon": false,
+      "note": "AOSP Settings search + suggestion provider (background, no launcher icon); OEM build at /system_ext/priv-app/TranSettingsIntelligence/TranSettingsIntelligence.apk. Disabling breaks Settings search."
     },
     {
       "pkg": "com.transsion.calculator",
@@ -150,6 +166,30 @@
       "action": 1,
       "show_icon": true,
       "note": "OEM-specific; only camera package on this device (ADB pm list packages); profile/packages-f.txt:104"
+    },
+    {
+      "pkg": "com.transsion.filemanagerx",
+      "name": "File Manager",
+      "kind": "keep_system",
+      "action": 1,
+      "show_icon": true,
+      "note": "OEM-specific (Transsion XOS/HiOS File Manager); preinstalled at /system_ext/app/FileManager/FileManager.apk; published by Transsion Holdings on Play. Not AOSP - the platform document UI is com.google.android.documentsui."
+    },
+    {
+      "pkg": "com.google.android.documentsui",
+      "name": "Files (DocumentsUI)",
+      "kind": "keep_system",
+      "action": 1,
+      "show_icon": false,
+      "note": "Android platform document picker (AOSP DocumentsUI, Google build); preinstalled at /system/priv-app/DocumentsUIGoogle/DocumentsUIGoogle.apk; launcher activity com.android.documentsui.LauncherActivity. Not OEM-specific."
+    },
+    {
+      "pkg": "com.transsion.XOSLauncher",
+      "name": "XOS Launcher",
+      "kind": "keep_system",
+      "action": 1,
+      "show_icon": false,
+      "note": "OEM stock launcher (Transsion XOS QuickstepLauncher); preinstalled at /system_ext/app/XLauncher/XLauncher.apk; vendor default HOME in profile/manifest.json:51, overridden by the Headwind agent's persistent HOME. OEM-specific, not AOSP."
     },
     {
       "pkg": "com.sh.smart.caller",
