@@ -280,7 +280,7 @@ The restrictions only prevent:
 - Modifying system configuration (rarely needed for daily use)
 - Running `sudo blocklist` to modify the blocklist (by design)
 
-After `ark lock`, the user is limited to pre-configured tools and user-space
+In `locked` mode, the user is limited to pre-configured tools and user-space
 applications. This is the intended behavior — the system enforces commitments
 the user deliberately chose.
 
@@ -402,9 +402,9 @@ or impulsive modification. It is **friction, not a wall**: anyone with root
 - Operator access to the flags is narrowed to the whitelist wrapper
   `/opt/ark/scripts/immutable.sh` (ops `set|clear|repair|is`), which replaces
   the blanket `NOPASSWD: /usr/bin/chattr` sudoers rule. Only the whitelisted
-  paths may be touched (`/opt/ark/mode`, `cask/{system,mobile}.cask`,
-  `cask/metadata.json`, `/etc/resolv.conf`); anything else is refused before
-  any `chattr` call runs. All flag handling still lives in `immutable_lib.py`.
+  paths may be touched (`/opt/ark/mode`, `/opt/ark/cask/system.cask`,
+  `/opt/ark/cask/metadata.json`, `/etc/resolv.conf`); anything else is refused
+  before any `chattr` call runs. All flag handling still lives in `immutable_lib.py`.
 - The blocklist registry (`.blocklist-registry.json`) is **not** immutable:
   it is regenerable from public sources and written frequently, so toggling
   the flag on every write created a corruption window without real
@@ -418,7 +418,7 @@ or impulsive modification. It is **friction, not a wall**: anyone with root
 
 ### Recovery via Ark
 
-If the user needs to revert the system after `ark lock`:
+If the user needs to revert the system while `locked`:
 
 1. **`ark abort` subcommand** — restores the pinned timeshift snapshot from `enable.json`
 2. **No cooldown required** — the system trusts the user's intent when running `ark abort`
@@ -446,7 +446,7 @@ their own sudoers rules, which persist after sudo group removal.
 1. **Creation** — `ark enable` creates a timeshift snapshot before mutations
 2. **Comment** — Each snapshot gets a descriptive comment with sequence number:
 
-   ```
+   ```text
    ark-1    (first enable)
    ark-2    (second enable)
    ark-3    (third enable)

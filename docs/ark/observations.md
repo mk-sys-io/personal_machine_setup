@@ -1,6 +1,6 @@
 # Ark observations — 2026-10-26
 
-Status: open · Scope: allowlist, thin shims, `inet`, `netmgr namespace exec`, PATH.
+Status: open · OBS-01/02/05/07/08 resolved (`a7bdf17`; Gate 0) · OBS-03/04/06/10/11 open · OBS-09 partial · Scope: allowlist, thin shims, `inet`, `netmgr namespace exec`, PATH.
 Method: code inspection + live checks (2026-10-26: `unrestricted`, service
 active, no grants). Correction: shell `"$@"` is correct; `netmgr`'s Typer/Click
 parser consumes app flags first.
@@ -21,31 +21,26 @@ parser consumes app flags first.
 | OBS-10 | Medium | UX | `remove-grant` lacks the “sync to source” hint that `add-grant` prints |
 | OBS-11 | Low | Hardening | Basename collisions, non-atomic shim writes, external `sed` per run |
 
-## OBS-01 — App flags are parsed as netmgr options (High)
+## OBS-01 — App flags are parsed as netmgr options (High) — RESOLVED (`a7bdf17`; Gate 0)
 
-- **Evidence:** `netmgr namespace run …/opencode stats --days 2 --models 5` and
-  `netmgr namespace exec /bin/echo stats --days 2` both return
-  `Error: No such option: --days` (exit 2).
-- **Cause:** `render_thin` forwards `"$@"` (`wrappers.py:128`), but `INET_SHIM`
-  calls `run "$@"` (`wrappers.py:27`) and `run_cmd` calls `exec` without `--`
-  (`namespace.py:142`). Typer parses the first layer; even if `run` receives
-  `--`, the inner `exec` rejects it.
-- **Impact:** the granted shim fails on any app flag, exiting 2 before the
-  126/127 fallback (`wrappers.py:130-133`).
-- **Direction:** insert `--` before `cmd` in both layers; add a flag test.
+- **Evidence (historical, pre-`a7bdf17`; stale line numbers):** `netmgr namespace run …/opencode stats --days 2 --models 5` and
+  `netmgr namespace exec /bin/echo stats --days 2` both returned
+  `Error: No such option: --days` (exit 2). `render_thin` forwards `"$@"`, but
+  `INET_SHIM` calls `run "$@"` and `run_cmd` called `exec` without `--`; Typer
+  parsed the first layer and the inner `exec` rejected it; the granted shim
+  failed on any app flag, exiting 2 before the 126/127 fallback.
+- **Resolution (fixed in `a7bdf17`; Gate 0):** `namespace run` + `exec` set `ignore_unknown_options`, `allow_extra_args`, `allow_interspersed_args=False`; app argv is `ctx.args`, passed `list(ctx.args)`, then `"$@"`. App flags are verbatim; no reserved argv; `--` after the binary passes through; leading `--list`/`--status` are netmgr options. Gate 0 app-argv `namespace run /bin/echo --help`. `--ark-logs` reservation removed — see OBS-05.
 
-## OBS-02 — Nonzero exits become 127 and double-run the app (High)
+## OBS-02 — Nonzero exits become 127 and double-run the app (High) — RESOLVED (`a7bdf17`; Gate 0)
 
-- **Evidence (code-traced; no grants configured):** `exec_cmd` and `run_cmd`
-  use `subprocess.run(..., check=True)` (`namespace.py:112,142`);
-  `/usr/local/bin/netmgr:29-36` maps any `namespace run` exception to 127;
-  `render_thin` treats 127/126 in non-locked mode as launch failure and execs
-  the raw binary (`wrappers.py:130-133`).
-- **Impact:** a launched app that exits nonzero raises `CalledProcessError`,
-  becomes 127, and re-runs outside the namespace. Exit codes are not passed
-  through; policy or `sudo` failures also trigger the raw fallback.
-- **Direction:** pass through the child exit (`os.execvp`/`sys.exit(rc)`);
-  reserve 127 for launch failure and use a distinct fallback signal.
+- **Evidence (historical, pre-`a7bdf17`; stale line numbers):** `exec_cmd` and `run_cmd`
+  used `subprocess.run(..., check=True)`; `/usr/local/bin/netmgr` mapped any
+  `namespace run` exception to 127; `render_thin` treated 127/126 in
+  non-locked mode as launch failure and execed the raw binary. A launched app
+  that exited nonzero raised `CalledProcessError`, became 127, and re-ran
+  outside the namespace; policy or `sudo` failures also triggered raw fallback;
+  exit codes were not passed through. (`subprocess.run(..., check=True)` retained above as historical evidence only.)
+- **Resolution (fixed in `a7bdf17`; Gate 0):** app exit codes pass through verbatim; no `CalledProcessError`→127; no 126/127 launch re-run fallback; raw re-run fallback removed; app never runs twice. `namespace.exec_cmd`/`run_cmd` use `subprocess.run(..., check=False).returncode`; `raise typer.Exit(rc)`. `netmgr-bin` (`etc/ark/netmgr-bin.py`) maps no launch exception to a synthetic 127; `wrappers.render_thin` has no `raw fallback`. Launch failure → traceback + exit 1; app did not run. Gate 0 `namespace run /usr/bin/sh -c 'exit 7'` → `7`.
 
 ## OBS-03 — Bare names are not resolved via PATH (High)
 
@@ -73,14 +68,10 @@ parser consumes app flags first.
 - **Direction:** document shim-vs-raw semantics; to disable on revoke, use a
   deny stub or remove the binary.
 
-## OBS-05 — `--ark-logs` is a reserved first argument (Low)
+## OBS-05 — `--ark-logs` is a reserved first argument (Low) — RESOLVED (`a7bdf17`; Gate 0)
 
-- **Evidence:** `render_thin` intercepts `$1 == --ark-logs`
-  (`wrappers.py:123-126`); `INET_SHIM` does the same (`wrappers.py:27`).
-- **Impact:** an app whose first argument is `--ark-logs` prints the netmgr
-  log path and exits 0 instead of running.
-- **Direction:** namespace the flag (`--netmgr-logs`), use an env var, or
-  require `--` before app args.
+- **Evidence (historical, pre-`a7bdf17`; stale line numbers):** `render_thin` intercepted `$1 == --ark-logs`; `INET_SHIM` did the same. An app whose first argument was `--ark-logs` printed the netmgr log path and exited 0 instead of running. Historical evidence retained.
+- **Resolution (fixed in `a7bdf17`; Gate 0):** `--ark-logs` removed; no reserved first arg / no `--ark-logs`; any app flag may be passed. Fixed log path `~/.local/logs/netmgr.log`.
 
 ## OBS-06 — Invalid grants still deploy shims (Medium)
 
@@ -92,40 +83,27 @@ parser consumes app flags first.
   name is in `current`, so stale-shim sweeping does not remove it.
 - **Direction:** skip or fail missing/non-executable grants and remove shims.
 
-## OBS-07 — Extra allowlist tokens silently broaden a grant (Medium)
+## OBS-07 — Extra allowlist tokens silently broaden a grant (Medium) — RESOLVED (`a7bdf17`; Gate 0)
 
-- **Evidence:** both readers take only `line.split()[0]` (`wrappers.py:64`,
-  `namespace.py:513-514`); `docs/ark/ark-user-guide.md:245,249` still advertises
-  `[arg]`.
-- **Impact:** a stale `/usr/bin/podman pull` line grants all `podman`
-  subcommands, not just `pull` — silent security broadening.
-- **Direction:** reject trailing tokens or implement exact matching; migrate
-  the docs and existing entries.
+- **Evidence (historical, pre-`a7bdf17`; stale line numbers):** both readers took only `line.split()[0]`; `docs/ark/ark-user-guide.md` still advertised `[arg]`. A stale `/usr/bin/podman pull` line granted all `podman` subcommands, not just `pull` — silent security broadening. Historical evidence retained; `[arg]` doc removed in Phase 13.
+- **Resolution (grammar half closed in `a7bdf17`; Gate 0):** single-token allowlist lines; `line.split()`; `len(parts)!=1` → hard error naming file/line; trailing tokens hard error; `_fmt_grant` path-only; `_validate_command` also strict; `exec-grant add` no `[arg]`; `[arg]` removed in Phase 13. Bare-binary grants still intentionally allow all subcommands (not subcommand-limited grants; see `Corrected assumptions`). Gate 0 `awk 'NF>2'` allowlist empty + docs fixed = resolved.
 
-## OBS-08 — Environment is reset across two sudo layers (Medium)
+## OBS-08 — Environment is reset across two sudo layers (Medium) — RESOLVED (`a7bdf17`; Gate 0)
 
-- **Evidence:** `exec_cmd` runs `ip netns exec … sudo -u user …`
-  (`namespace.py:111-112`). `etc/ark/sudoers.d/40-netmgr` has only NOPASSWD;
-  `00-base` defines no `env_keep`/`Defaults`. `docs/restriction-policy.md:357-359`
-  already says GUI env vars must be explicitly preserved.
-- **Impact:** `XDG_RUNTIME_DIR`, `WAYLAND_DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`,
-  `SSH_AUTH_SOCK`, and API keys are dropped. Terminal tools may be unaffected;
-  GUI tools and agents needing them break.
-- **Direction:** preserve an explicit env list or document the limitation.
+- **Evidence (historical, pre-`a7bdf17`; stale line numbers):** `exec_cmd` runs `ip netns exec … sudo -u user …`. `etc/ark/sudoers.d/40-netmgr` had only NOPASSWD; `etc/ark/sudoers.d/00-base` defined no `env_keep`/`Defaults`. `XDG_RUNTIME_DIR`, `WAYLAND_DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, and API keys were dropped across two `sudo` layers. `docs/restriction-policy.md` already names GUI env vars (`Grant evaluation checklist`). Historical evidence retained.
+- **Resolution (fixed in `a7bdf17`; Gate 0):** `ENV_ALLOW=XDG_RUNTIME_DIR,WAYLAND_DISPLAY,DBUS_SESSION_BUS_ADDRESS,SSH_AUTH_SOCK`; each passed only if set, as `env K=V` at `ip netns exec … sudo -u …`; `Defaults env_keep += …` in `etc/ark/sudoers.d/00-base`. API keys not carried; no `SETENV`; no `LD_PRELOAD`. `docs/restriction-policy.md` names GUI env vars.
 
-## OBS-09 — Docs and comments disagree with code (Medium)
+## OBS-09 — Docs and comments disagree with code (Medium) — PARTIAL (Phase-13 docs half fixed; code comments open)
 
-- **Evidence:** `docs/ark/ark-user-guide.md:174-175` says `"$@"` passes through
-  (OBS-01); `:183` says “Prefer `inet`” (OBS-01/03); `:245,249` document
-  `[arg]` (OBS-07); `:251-252` documents `deploy [--bashrc <path>]` and a
-  “generated alias block” that do not exist. `__init__.py:432` says
-  “deploy/list any mode” while `wrappers.py:148` requires unrestricted;
-  `enable.py:353` calls deploy “ungated” (ordering works, comment misleading).
-  `dotfiles/bashrc:42` still says uncomment only if the shim is unavailable,
-  though line 44 is uncommented.
-- **Impact:** users follow interfaces that fail; future changes inherit false
-  assumptions.
-- **Direction:** reconcile docs/comments with code; add a parity check.
+- **Evidence (historical, pre-Phase-13; stale line numbers not re-verified):** `docs/ark/ark-user-guide.md` and code comments contradicted code on app-argv passthrough (OBS-01); extra allowlist token grammar (OBS-07); `ark abort --now`; `--ark-logs`; `netmgr` NOPASSWD; `exec-grant deploy`; a historical `__init__.py:432` “deploy/list any mode” claim (stale line number; not claimed absent); `enable.py` called deploy “ungated”; `dotfiles/bashrc` carried `uncomment only if the shim is unavailable` on an already-active `export PATH`. Historical evidence retained; users followed interfaces that fail; future changes inherit false assumptions.
+- **Resolution — docs half fixed in Phase 13 (docs only; code comments remain):** `docs/ark/ark-user-guide.md` `ark abort --now` removal + `exec-grant deploy` correction + `netmgr` NOPASSWD + app-argv grammar (`[arg]`, `--bashrc`, `--ark-logs`) removals are docs fixes; prior stale guide line-number refs in OBS-09 removed/updated to “fixed in Phase 13; refer to headings”; `__init__.py:432` stale ref not claimed absent. `docs/ark/ark-user-guide.md` concurrently edited in Phase 13; refer to headings/symbols, not line numbers. OBS-09 NOT fully resolved.
+- **Remaining — code comments disagree with code (symbol + string; no fabricated line numbers; Phase-13 docs fixes do not fix code comments):**
+  - `ark/scripts/netmgr/__init__.py`, `exec-grant` subcommands section header comment `edit unrestricted; deploy/list any mode`, while `wrappers.deploy()` calls `require_unrestricted()` (exec-grant `deploy` unrestricted + root; `list` reads any mode; `add`/`remove` unrestricted + root).
+  - `ark/scripts/ark/enable.py`, `netmgr.wrappers.deploy()` call site comment `plan §5 — deploy is ungated`, while `wrappers.deploy()` calls `require_unrestricted()` (ordering works; comment misleading).
+  - `dotfiles/bashrc`, `opencode` block comment `uncomment only if the shim is unavailable`, though `export PATH="$HOME/.opencode/bin:$PATH"` is already uncommented (`/usr/local/bin` guard-prepended last).
+  - `etc/ark/timeshift/99-ark-abort-log`, header comment `ark abort --now`, but `ark abort` has no `--now`.
+  - possibly `ark/scripts/netmgr/guards.py`, `require_unrestricted` docstring `ark enable` / `lock` / `disable`, and `ark/scripts/ark/disable.py` `When ark lock is re-added`, but `ark lock` is absent; minimum required remainder is the list above.
+- **Direction:** reconcile remaining code comments with code; add a parity check.
 
 ## OBS-10 — `remove-grant` does not remind you to sync (Medium)
 
@@ -149,11 +127,9 @@ parser consumes app flags first.
 
 ## Corrected assumptions
 
-- Shell `"$@"` plus `exec` is correct; OBS-01 is a CLI-parser failure above it.
-- Bare-binary grants intentionally allow all subcommands; OBS-07 covers
-  ignored trailing tokens, not that design.
-- `sudo` env reset is partly documented; the gap is missing preservation of
-  the variables the policy names.
+- Shell `"$@"` plus `exec` is correct; OBS-01 was a CLI-parser failure above it, now fixed in `a7bdf17` (`ignore_unknown_options`, `allow_extra_args`, `allow_interspersed_args=False`, `ctx.args`, `list(ctx.args)`, `"$@"`); no reserved argv. (OBS-01.)
+- Bare-binary grants intentionally allow all subcommands; not subcommand-limited grants. OBS-07 grammar half closed in `a7bdf17`: single-token lines; `line.split()`; `len(parts)!=1` hard error naming file/line; trailing tokens hard error; `_fmt_grant` path-only; `_validate_command` strict; `exec-grant add` no `[arg]`; `[arg]` removed in Phase 13; resolved per Gate 0. (OBS-07.)
+- `sudo` env reset is partly documented; OBS-08 fixed in `a7bdf17`: `ENV_ALLOW=XDG_RUNTIME_DIR,WAYLAND_DISPLAY,DBUS_SESSION_BUS_ADDRESS,SSH_AUTH_SOCK` re-injected when set via `env K=V` at `ip netns exec … sudo -u …`; `Defaults env_keep += …` in `etc/ark/sudoers.d/00-base`; API keys not carried; no `SETENV`; no `LD_PRELOAD`; `docs/restriction-policy.md` names GUI env vars. (OBS-08.)
 
 ## Cross-references
 

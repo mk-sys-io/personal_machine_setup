@@ -8,6 +8,11 @@ Mode model: `unrestricted` (everything open) ↔ `focused` (the daily working
 state — distractions blocked, root password casked, sudo group removed). The
 `locked` mode exists but has **no `ark lock` command** in the v1 surface.
 
+`ark` is **root-required**: every subcommand checks `os.geteuid() == 0` after
+argument parsing (`Error: ark requires root … Run: sudo ark <command>`).
+Only `--help` / `--version` work unprivileged. There is no `ark lock`
+command, and `ark abort` has no confirmation-skip flag. `ark` is `ARK_VERSION=2.0.0`.
+
 ---
 
 ## ark — mode transitions + rollback
@@ -19,95 +24,325 @@ On this machine `ark` is aliased to `sudo /usr/local/bin/ark`, so plain
 ### `ark enable`
 
 Move from `unrestricted` → `focused`. Runs only from unrestricted mode
-(enable-from-focused is an **error**, not a no-op). Confirmation flow:
-impact confirm → Timeshift snapshot → final point of no return → cask root
-password → focused configs → sudo removal → reboot.
+(`cannot enable from … mode`; enable-from-focused is an **error**, not a
+no-op) and refuses to start while the abort gate is armed
+(`/opt/ark/state/enable.json` present — roll back first: `ark abort`).
 
-A 10 s countdown before the reboot can be cancelled; cancelling exits cleanly
-with the abort gate still armed.
+Ordered pipeline (`ark/scripts/ark/enable.py`):
+
+1. **Preflight** (no state mutation) — `preflight.run(user)`, then
+   `check_ark_data_dir`, `check_scripts`, `check_blocklist_dnsmasq`,
+   package-manager / VPN / tunnel / package-drift audits, package baseline,
+   battery-threshold gate, `check_prereqs`, `timeshift_exclusive`. Refuses
+   non-`unrestricted`; refuses armed `enable.json`.
+2. **Impact confirmation** — `Proceed? [y/N]` (decline → `CANCELLED`, exit
+   1, nothing mutated).
+3. **Final confirmation** (point of no return) — TLE duration prompt, then
+   `1) Proceed` / `2) Change encryption time` / `3) Abort` (decline →
+   `CANCELLED`, exit 1).
+4. **PostgreSQL quiesce** — stop `postgresql@17-main`, verify inactive.
+5. **Snapshot** — Timeshift snapshot `ark-N`; write `enable.json`; journal
+   `armed`.
+6. **Restart PostgreSQL** + verify; prune `ark-*` snapshots beyond retention.
+7. **Headwind admin** — generate admin password,
+   `headwind.set_admin_password` + verify; then
+   `cask_credentials(..., admin_password=...)` (root password randomized +
+   TLE-casked; `mdm_admin_password` recorded; see
+   `### Headwind admin credential`).
+8. **ADB host lock** — `android_lock.lock(user)`.
+9. **Network lockdown** — `dns.configure("focused")`,
+   `firewall.apply("focused")`, `wrappers.deploy()`.
+10. **Browser policies** — `netmgr.policies.deploy()`.
+11. **Mode write** — `mode.write("focused")` + readback verify.
+12. **Sudo removal** — `deluser_sudo()`.
+13. **Close gate** — `close_gate("enable-ok", snapshot_id)`
+    (tombstone → unlink → journal).
+14. **Reboot** — `reboot_with_countdown(force=True)`.
+
+**If anything after the gate arms (step 5) fails, the gate stays armed** —
+run `ark abort`. No keepalive. A 10 s reboot countdown (stderr) is **never
+cancellable**; callers have already completed mutations and closed the gate.
 
 After the reboot, run `sudo ark status` to confirm the transition landed
 (focused mode, sudo removed, DNS drop rules active).
 
 ### `ark disable`
 
-Move from `focused` → `unrestricted`. Runs only from focused mode:
+Move from `focused` → `unrestricted`. **Converge-to-target**, not
+unrestricted-only and not a no-op:
 
-- `unrestricted` → "Already unrestricted" (no-op)
-- `locked` → **blocked** — exit via the lock timer or `ark abort`
+- refuses `locked` (`cannot disable from locked mode` — handled by
+  lock-timer expiry, then re-run `ark disable`, or `ark abort`); no
+  `ark lock` command; **no separate unrestricted no-op**.
+- an `unrestricted` machine is re-converged, not skipped.
+- **TLE-gated, unconditional**: `_tle_gate()` must *prove* the timelock has
+  elapsed — proof-only `tle -d -o /dev/null`, drand / cask-metadata bound,
+  fail-closed.
+- renders `DISABLE_ROOT_PASSWORD` (`4587`).
 
-**TLE-gated**: only runs after the timelock (cask) timer has expired —
-fail-closed, the timer must be *proven* elapsed. Resets the root password to
-the configured `DISABLE_ROOT_PASSWORD`, restores sudo, applies unrestricted
-configs, reboots.
+Ordered pipeline (`ark/scripts/ark/disable.py`):
+
+1. **Preflight** + mode read; refuse `locked`; notice stale `enable.json`.
+2. **TLE gate**.
+3. **Cask verification** — `cask_system.decrypt_credentials(system.cask)`;
+   require `mdm_admin_password`; verify `hash(plaintext) == users.password`
+   (`headwind.verify_admin_password`); fail closed on mismatch.
+4. **Sudo restore** — `adduser_sudo()` **before** root reset.
+5. **ADB host unlock** — `android_lock.unlock(user)`.
+6. **Root password reset** — `DISABLE_ROOT_PASSWORD`; verify `/etc/shadow`
+   hash changed; `chpasswd -c YESCRYPT`, `usermod -p` fallback;
+   `system.cask` kept.
+7. **Headwind admin reset** — if already `DISABLE_ROOT_PASSWORD`, skip; else
+   reset + verify; `authToken` rotated; no Tomcat restart.
+8. **Network switch** — `policies.deploy_if_needed()`,
+   `dns.configure("unrestricted")`, `firewall.apply("unrestricted")`;
+   **no `wrappers.deploy`**.
+9. **Converge probes** — Headwind verify, ADB `unlocked`, sudo membership.
+10. **Mode write** — `mode.write("unrestricted")` **last** + readback; on
+    write/readback failure roll network + mode back to `focused`.
+11. `capture_package_baseline`.
+12. **Close gate** — `close_gate("disable-ok", …)`.
+13. **Reboot** — `reboot_with_countdown()` (never cancellable;
+    `systemctl reboot`).
 
 After the reboot, run `sudo ark status` to confirm sudo is restored and the
 machine is back in `unrestricted`.
 
 ### `ark abort`
 
-Roll back an **incomplete** enable (Timeshift snapshot restore). Gated by
-`/opt/ark/state/enable.json` — the sole oracle:
+Roll back an **incomplete** enable via Timeshift snapshot restore.
+TTY-bound (no scheduled/headless abort); root-only; takes the mutation lock;
+**no `--now`**; confirmation always required. `/opt/ark/state/enable.json`
+is the **sole abort oracle**; logs are evidence only, never read.
 
-- state file present → restore the pinned snapshot (rolls back root
-  password, sudo, configs, mode)
-- no state file → "Nothing to abort" (a clean enable deleted it)
+Gate precedence:
 
-`--now` skips the confirmation. TTY-bound — no scheduled/headless abort.
+1. `enable.json` present → restore the pinned snapshot (root password, sudo,
+   configs, mode rolled back).
+2. `enable.json` absent + tombstone `/opt/ark/state/last-enable.json`
+   present → `Nothing to abort` (stdout) exit 0. Corrupt tombstone counts
+   absent.
+3. `enable.json` absent + no tombstone + `ark-*` snapshot(s) → refuse exit
+   1 (state UNKNOWN).
+4. none → `Nothing to abort` (stdout) exit 0.
+
+Ordered restore (when armed): fail-closed `check_gates` (Timeshift
+excludes, restore hook present/executable/content, ark-exclusivity) →
+`verify_snapshot` (pinned id in `timeshift --list`, never "latest") →
+`restore_prep` (clear `+i` on mode / `system.cask` / `metadata.json` /
+`resolv.conf`; never write mode; warn on unexpected `+i`) → `Proceed? [y/N]`
+(decline → `CANCELLED` exit 1; SIGINT → 130) → **`postgres.stop()` before
+`timeshift --restore`** → `timeshift --restore --snapshot X --scripted
+--yes`. Online restore never returns on success (forced reboot); any return
+is a failure.
+
+Restore hook `/etc/timeshift/restore-hooks.d/99-ark-abort-log`, order:
+
+1. `rm -f …/state/enable.json` first (gate; only step that must succeed)
+2. write tombstone result `restore` (`snapshot_id` null)
+3. append journal `closed` result `restore`
+4. append `=== END abort: OK ===` to `abort.log`
+5. re-apply `chattr +i` to mode + `system.cask` (not `metadata.json`)
+
+Never takes `ark.lock`. `END abort: OK` is written by the hook, not the CLI.
 
 ### `ark logs [cmd]`
 
 Per-command evidence for the latest run of `enable`, `disable`, or `abort`:
-`ark logs` lists the available files; `ark logs enable` prints the latest
-`enable` run. Logs are evidence only — never read by the abort gate.
+`ark logs` lists available files; `ark logs enable` prints the latest
+`enable` run. Each log is `mode="w"` (latest run only). Read-only;
+**no opslog session** (would truncate); logs are evidence only — **never
+read by the abort gate**. TTY-exempt.
 
 ### `ark status`
 
-Live-state report of the whole system — **not** a log replay. It reads the
-current mode and runs live probes to answer "is the lockdown actually
-enforced right now?":
+Live-state report of the whole system — **not** a log replay. **Root-only**
+(`sudo ark status`); only `--help`/`--version` work unprivileged. Read-only;
+**never takes the mutation lock**; no `status.log`. Reads current mode +
+live probes ("is the lockdown actually enforced right now?"). Distinct from
+`ark logs`.
 
-- **Mode and access** — mode state, sudo-group membership (absent in
-  `focused`/`locked`, present in `unrestricted`), abort-gate state
-- **Network enforcement** — dnsmasq allowlist endpoint, direct-DNS drop
-  rules, DNS resolution as your user, `resolv.conf` → dnsmasq, root DNS
-- **Internet namespace** — namespace service, netns/veth/routing, granted
-  apps (the `inet` allowlist)
-- **Timelock** — cask metadata and the remaining lock time
-- **Browser policies** — Brave / Chromium / Chrome policy files
+Sections (`sections`, `_STATUS_SECTIONS`):
 
-Flags: `-v` adds per-check detail (rule counts, raw cask metadata);
-`--plain` disables ANSI color; `--json` emits a structured report
-(`sections`, `summary`, tri-state `ok`). Exit code: `0` when every enforced
-check passes, `1` when any fails — informational rows never affect it.
+- `mode_and_access` — mode state; sudo-group membership (absent in
+  `focused`/`locked`, present in `unrestricted`)
+- `lockdown` — **`Abort gate`**, **`ADB host lock`**, **`Headwind admin`**,
+  **`Last restore`**
+- `network` — dnsmasq allowlist endpoint; direct-DNS drop; DNS resolution
+  as your user; `resolv.conf` → dnsmasq; root DNS
+- `namespace` — `internet-netns` service; netns / veth / routing; granted
+  apps (`inet` allowlist)
+- `timelock` — cask metadata + remaining lock time
+- `browser_policies` — Brave / Chrome policy files
+
+Flags: `-v`/`--verbose` adds per-check detail (rule counts, realpaths, raw
+cask metadata); `--plain` disables ANSI; `--json` emits a structured report.
+`--plain` and `--json` are **mutually exclusive**; `--json` + `--verbose`
+(`-v`) is **rejected**.
+
+JSON payload: `checked_at`, `mode`, `sections`, `summary`, `ok`,
+`last_transition`, per-row `ok`. `summary` = `pass`/`warn`/`fail`/`info`.
+`ok` is **tri-state**: `true`, `false`, or `null`. `last_transition` = most
+recent `enable`/`disable`/`abort` `END` marker `(command, status)`, or
+`null`. `mode` is the current mode. `checked_at` is a UTC timestamp.
+
+**Exit code:** `0` when no `fail`, `1` when any `fail`; informational rows
+never affect it; `1` on mode read failure (`ModeError`). With `--json`,
+**one JSON document on every status path**, including `ModeError` as
+`{"ok": false, "error": …}`. TTY-exempt.
 
 Ritual: run `sudo ark status` after each enable/disable reboot to confirm
-the transition landed, and any time you're unsure what state the machine
-is in.
+the transition landed, and any time you're unsure what state the machine is
+in.
 
 > `ark status` is the whole-system summary. `netmgr status` is the
 > netmgr-only view (mode + dnsmasq endpoint + allowlist/blocklist counts) —
 > separate entry points, no conflict.
 
+### Abort gate states
+
+Gate files under `/opt/ark/state/` (root-owned):
+
+- `enable.json` — presence is the abort gate; **only this authorizes
+  restore**. Written atomically (tmp → fsync → rename, `0600`); never
+  immutable; not in `_CLEAR_PATHS`. Holds `snapshot_id`, `mode`
+  (`unrestricted`), `started_at`.
+- `last-enable.json` — tombstone, written on gate close (`0600`); exactly
+  `snapshot_id`, `closed_at`, `result`. Results: `enable-ok`, `disable-ok`,
+  `restore`. **Corrupt tombstone counts absent.**
+- `gate.journal` — append-only JSON-lines evidence; never rewrites;
+  **evidence only**.
+
+`ark status` `Abort gate` verdicts:
+
+| State | Meaning |
+|-------|---------|
+| `ARMED` | `enable.json` present (corrupt `enable.json` → still `ARMED` + detail) |
+| `CLOSED` | gate absent + valid tombstone (`enable-ok` / `disable-ok` / `restore`) |
+| `UNKNOWN` | gate + tombstone absent + `ark-*` snapshot exists |
+| `NEVER` | gate + tombstone absent + no `ark-*` snapshot |
+| `UNREADABLE` | gate or tombstone exists but cannot be read — **never "disarmed"** |
+| `UNPROBEABLE` | cannot list timeshift snapshots |
+
+**Close order:** tombstone → unlink `enable.json` (commit point) → journal.
+A tombstone failure leaves the gate armed; a journal failure after unlink
+is an evidence gap, not an open rollback. `close_gate(result, snapshot_id)`.
+**Restore-hook inverse:** `rm -f enable.json` first. `ark abort` precedence
+matches `UNKNOWN`/`CLOSED`/`NEVER`. See `### Mutation lock` — the restore
+hook never takes `ark.lock`; `ark abort` holds it. **`ark abort` has no `--now`.**
+
+### Mutation lock
+
+`/opt/ark/state/ark.lock`, root-owned.
+
+- **non-blocking** `flock(LOCK_EX | LOCK_NB)`; **never waits**.
+- holder line `pid op`.
+- shared by `ark enable`, `ark disable`, `ark abort`, and **netmgr
+  mutators** (`held(op)`, re-checked inside).
+- **`ark status`, `ark logs`, and the Timeshift restore hook never take
+  it**; `status`/`logs` are read-only.
+- **re-acquiring inside a holder fails** (a second `flock` on the same file
+  fails even in one process); the restore hook is a child of `ark abort`
+  (which holds it) and would deadlock.
+- `MutationLocked` → **exit 1**, message names the holder
+  (`… is already running; <op> refuses to start`).
+
+---
+
+## Lockdown mechanics
+
+### ADB host lock
+
+**Host-side only** (`ark/scripts/ark/android_lock.py`); no phone-side
+`no_debugging_features`; ark's boundary is this host. Residual other-host /
+`adbkey` acceptance is out of scope.
+
+`ark enable` (`android_lock.lock(user)`, root-only):
+
+- create `/etc/udev/rules.d/52-ark-android.rules` — mechanical transform of
+  packaged `/usr/lib/udev/rules.d/51-android.rules`; `GROUP="root"`,
+  `MODE="0600"`, drop `TAG+="uaccess"`, `plugdev`→`root`; fail-closed on
+  unknown packaged layout.
+- mask `/etc/udev/rules.d/51-android.rules` → `/dev/null` symlink (refuse
+  foreign rule); packaged rule no longer applies.
+- `udevadm control --reload-rules` + `udevadm trigger
+  --subsystem-match=usb --action=change`.
+- `mdm-channel.service` (user unit) **stop + disable**; kill adb server.
+- verify locked: mask + file + current transform; no live `adb` device; no
+  named POSIX ACL on `/dev/bus/usb/*` adb nodes; no foreign rule.
+- not immutable; runtime state.
+
+`ark disable` (`android_lock.unlock(user)`, root-only): remove **only** our
+mask + `52-ark-android.rules` (refuse foreign); reload; restart
+`mdm-channel.service` (`enable --now`); kill + restart adb server; verify
+packaged `51-android.rules`, unit active, node `660 plugdev` restored; fail
+closed. `android_lock.state()` → `locked` / `unlocked` / **`unknown`**
+(never `locked` on error). `ark status` `ADB host lock`.
+
+### PostgreSQL quiescing
+
+`postgresql@17-main` (native Headwind cluster inside Timeshift scope).
+
+- `ark enable`: `postgres.stop()`, verify inactive, snapshot, then
+  `postgres.start()` + verify; on snapshot/gate failure restart best-effort.
+- `ark abort`: `postgres.stop()` before `timeshift --restore`.
+- boot restarts it; **not a gate** — callers decide fail-closed.
+
 ---
 
 ## cask — timelock credentials
 
-Credentials are encrypted with a timelock (tle) at the time they're casked;
-they can only be decrypted after the timer expires.
+Credentials are encrypted with a timelock (`tle`) when casked; decryption
+is possible only after the timer expires. `system.cask` is the only system
+cask; `metadata.json` sits beside it but is **not** a credential.
 
-System credentials are never decrypted directly — recovery goes exclusively
-through `ark disable` (root password reset + sudo restore + network
-transition).
+**No user-facing decrypt**; system credentials are never printed; recovery
+goes through `ark disable`. The nuance: "never decrypted" is not literally
+"never decrypted anywhere":
+
+- `ark disable` `_tle_gate()` first **proof-decrypts** `system.cask` to
+  `/dev/null` (no plaintext to disk) to prove the timer elapsed, then
+  `cask_system.decrypt_credentials(...)` decrypts into a `0700` root-only
+  temp dir, reads `mdm_admin_password`, and **shreds** plaintext before
+  returning.
+- `ark status` reads `metadata.json` only; it never decrypts `system.cask`.
+
+Credentials casked at enable: `root_password` (randomized root password)
+and `mdm_admin_password`, TLE-locked. Recovery = `ark disable` (root
+password reset + sudo restore + network transition).
+
+### Headwind admin credential
+
+Headwind MDM (`hmdm` database, `users`, admin login `admin`):
+
+- `ark enable` randomizes the admin password (32-char `[A-Za-z0-9_-]`),
+  applies it, verifies, casks plaintext as `mdm_admin_password` under the
+  same TLE as root; `passwordReset`/`passwordResetToken` cleared;
+  `authToken` rotated; **no Tomcat restart**.
+- stored `users.password` = `hash(plaintext)`; hash =
+  `SHA1(uppercase(MD5(password)) + salt)`, 40 uppercase hex; salt
+  `5YdSYHyg2U`; a seed row may hold raw 32-char uppercase MD5 of `admin`.
+- `ark disable`: require `mdm_admin_password`; verify
+  `hash(plaintext) == users.password` first; reset admin to rendered
+  `DISABLE_ROOT_PASSWORD` (`4587`); **if already `4587`, skip**; else reset
+  and verify; `authToken` rotated; no Tomcat restart. Casked plaintext is a
+  verification oracle.
+- `ark status` `Headwind admin`: seed default `admin`, randomized (locked),
+  cask-managed, or unprobeable.
 
 ---
 
 ## netmgr — networking ergonomics
 
-`inet` runs as your user. `netmgr` is aliased to `sudo /usr/local/bin/netmgr`
+`inet` granted apps are executed with your user identity. `netmgr` is aliased to `sudo /usr/local/bin/netmgr`
 (the same pattern as the `ark` alias), so the admin commands below work as
 `netmgr <cmd>`; the longhand `sudo /usr/local/bin/netmgr <cmd>` form still
-works. All listed commands are NOPASSWD via sudoers.
+works. Privilege is **not** blanket NOPASSWD for every verb; sudoers grants
+specific verbs (`netmgr namespace exec`, `exec-grant`, `allowlist
+list/search`, `status`, `search`, …) and netmgr enforces mode + the command
+allowlist internally. See `etc/ark/sudoers.d/`. Sudoers `env_keep` preserves
+`XDG_RUNTIME_DIR`, `WAYLAND_DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`,
+`SSH_AUTH_SOCK`. Fixed log: `~/.local/logs/netmgr.log`. No separate logs flag.
 
 ### The internet namespace — the sanctioned bypass
 
@@ -115,95 +350,115 @@ Focused/locked modes restrict the *host* at the DNS layer: dnsmasq serves
 only allowlisted domains and direct DNS from user processes is dropped by
 the firewall. The internet namespace (`internet-netns`) is the sanctioned
 exception — an isolated network stack with real DNS and full egress, so
-approved tools (e.g. `opencode`) keep working during a focus session.
+approved tools (e.g. `opencode`) keep
+working during a focus session.
 
-- The command allowlist (`netns-exec-allowlist.txt`, root-owned) is the gate:
-  only granted binaries run inside the namespace — everything else is refused.
-- Grant edits (`exec-grant add/remove`) are gated to `unrestricted` mode, so
-  from focused/locked the allowlist is frozen: netmgr cannot be widened into
-  a general internet bypass.
+- The command allowlist (`/opt/ark/netns-exec-allowlist.txt`, root-owned
+  `0644`, seed `etc/ark/netns-exec-allowlist.txt`) is the gate: only granted
+  binaries run inside the namespace — everything else is refused.
+- **single token per non-comment line** (a path); **trailing tokens are a
+  hard error**; `#` comments + blanks ignored.
+- Grant edits (`exec-grant add/remove`) are gated to `unrestricted` mode,
+  so from focused/locked the allowlist is frozen: netmgr cannot be widened
+  into a general internet bypass.
 - Approved grants keep full egress by design — the gate controls *which*
   tools get the namespace, not *what* those tools do.
+- Not run as root inside the namespace; identity is `$SUDO_USER`. No
+  `--as-root`.
 - For the full threat model and design constraints, see
   `restriction-policy.md`.
 
 ### `inet` — run a command in the right network context
 
 `inet` picks the correct network context automatically. `inet --help` lists
-the options; the behavior it does not explain is below.
+options. `/usr/local/bin/inet` shim → `netmgr namespace run "$@"`; app argv
+is passed through verbatim (no reserved argv); app **exit codes verbatim**;
+**no raw re-run**. **3 branches** (`namespace.run_cmd`):
 
-- `inet` (bare) or `inet --list` — show the grants table
-- `inet --status` — show mode · namespace service · grants:
-- `inet --ark-logs` — show path to the netmgr log file (`~/.local/logs/netmgr.log`)
+- **`inet` (bare)** or **`inet --list`** — show the grants table.
+- **`inet --status`** — show `Mode · Service · Grants`:
 
-  ```
+  ```text
   Mode: focused
   Service: internet-netns (running)
   Grants: 1 (opencode)
   ```
 
-- `inet <cmd>` — run the command in the right context:
+- **`inet <cmd>`** — run in the right context (`"$@"`):
 
   | Namespace service | Mode | Behavior |
   |-------------------|------|----------|
-  | running | any | run inside the namespace via `netmgr namespace exec` (allowlist-gated) |
+  | running | any | run inside the namespace via `netmgr namespace exec` (allowlist-gated); app exit verbatim; not run as root inside the namespace |
   | stopped | unrestricted / focused | run directly, with a stderr warning |
-  | stopped | locked | prompt y/N to continue without the namespace; non-interactive runs abort |
+  | stopped | locked | TTY `y/N` to continue without namespace (non-interactive aborts; namespace required) |
 
 ### Namespace service
 
 - `systemctl status internet-netns` — check the service
 - `sudo systemctl start internet-netns` / `stop` — bring it up or down
 - `netmgr namespace status` — JSON: namespace · veth · routing
+- `netmgr namespace exec <cmd>` / `netmgr namespace run` — see below
+- namespace service started on `ark enable`; `internet-netns`
 
 ### Grants — thin only
 
-The allowlist supports **bare binary paths only** — a granted binary runs with
-any of its subcommands (the `"$@"` passes through). Adding an approved binary
-= one-line edit to the source file (`etc/ark/netns-exec-allowlist.txt`).
+The allowlist supports **bare binary paths only** — a granted binary runs
+with any of its subcommands (`"$@"` passes through); realpath resolved.
+Grant lines sync to `etc/ark/netns-exec-allowlist.txt` (repo source);
+`netmgr exec-grant add` prints the sync line. **Thin shims are non-privileged
+ergonomics — never the gate**; `_validate_command` enforces the allowlist.
 
 ### `netmgr namespace exec <cmd>`
 
-The low-level primitive behind `inet`: run an allowlisted command with
-unrestricted internet inside the namespace. It runs as your user (drops to
-`SUDO_USER`), and the command allowlist is enforced by netmgr, not sudoers
-granularity. Prefer `inet <cmd>` — it adds the mode-aware fallback.
+Low-level primitive behind `inet`: run an allowlisted command with
+unrestricted internet inside the namespace. **app argv `list(ctx.args)`; no
+reserved argv; `"$@"`; app exit codes verbatim; no raw re-run; launch
+failure → traceback + 1.** No `--force`. No grant argument. **identity `$SUDO_USER`;
+not run as root inside the namespace** (`SUDO_USER` unset → error).
+`ENV_ALLOW=
+XDG_RUNTIME_DIR,WAYLAND_DISPLAY,DBUS_SESSION_BUS_ADDRESS,SSH_AUTH_SOCK`
+(+ sudoers `env_keep`). Prefer `inet <cmd>` — it adds mode-aware fallback.
 
 ### Blocklist — editing (`unrestricted` only)
 
 Blocklist mutations (`block`/`unblock`/`remove`/`add`, `exempt` edits,
-`sources` edits) are gated to unrestricted mode. Edits go to the
-version-controlled repo copies under `etc/ark/domains/focused/`, sync to the
-live runtime files, then regenerate `blocklist.dnsmasq.conf`. All mutations
-support `-y/--yes`, `--dry-run`, and write a `.bak` snapshot first.
+`sources` edits) are gated to unrestricted mode (`require_unrestricted` +
+root). Edits go to repo copies under `etc/ark/domains/focused/`, sync to
+live, regenerate `blocklist.dnsmasq.conf`. **Not every mutation supports
+`-y/--yes`, `--dry-run`, or `.bak`:**
+
+- `block` / `unblock` / `remove` / `add`: `-y/--yes`, `--dry-run`.
+- `exempt add` / `exempt remove`: `-y/--yes`, `--dry-run`.
+- `purge`: `-y/--yes`.
+- `sources add`: `--categories`; `sources update` / `toggle`: no such flags.
+- affected repo files snapshot to `<name>.bak` before writing (not on
+  `--dry-run`; not for `sources`).
+- non-TTY callers need `-y/--yes` (or `--categories`, etc.) or are refused.
+- no blanket `-y/--dry-run` + `.bak` on every mutation.
 
 - `netmgr block <domain>` or `--group "<name>"` — block a domain or a
   whole group (uncomment + drop from exclude). Blocking a domain that is
-  exactly exempted prompts to drop that exemption so the block actually
-  applies; subdomain exemptions are kept (intended granularity).
+  exactly exempted prompts to drop that exemption; subdomain exemptions are
+  kept (intended granularity).
 - `netmgr unblock <domain>` or `--group "<name>"` — allow a domain or a
   group (comment out + add to exclude). If the domain isn't in the custom
-  list but is covered by a parent wildcard, it routes to an exemption
-  instead.
+  list but is covered by a parent wildcard, it routes to an exemption.
 - `netmgr remove <domain>` or `--group "<name>"` — delete a domain or a
   whole group from the custom list + add to exclude.
-- `netmgr add <domain>... [--group "<name>"] [--file <path>]` — add
-  domains to the custom list (prompts for the group banner; `--file` bulk
-  imports).
-- `netmgr exempt add <domain>` / `exempt remove <domain>` /
-  `exempt list` — manage `server=/domain/#` overrides that unblock specific
-  subdomains from a parent wildcard (e.g. block `youtube.com`, allow
-  `studio.youtube.com`).
-- `netmgr sources list` / `add <url>` / `toggle <id>` / `update` —
-  manage upstream sources in `sources.json` (`update` re-downloads all
-  enabled sources + regenerates).
+- `netmgr add <domain>... [--group "<name>"] [--file <path>]` — add domains
+  to the custom list (prompts for group banner; `--file` bulk imports).
+- `netmgr exempt add <domain>` / `exempt remove <domain>` / `exempt list` —
+  manage `server=/domain/#` overrides unblocking subdomains from a parent
+  wildcard.
+- `netmgr sources list` / `add <url>` / `toggle <id>` / `update` — manage
+  upstream sources in `sources.json` (`update` re-downloads enabled +
+  regenerates).
 
 ### `netmgr lookup <domain>`
 
-Show blocked/exempt status for one domain (exemption wins) — works in any
-mode:
+Blocked/exempt status for one domain (exemption wins) — works in any mode:
 
-```
+```text
 $ netmgr lookup facebook.com
 BLOCKED  blocklist-custom.txt (your list)
 
@@ -216,34 +471,99 @@ NOT FOUND
 
 ### `netmgr search <pattern>`
 
-Regex search across all blocklists (root-owned files; the NOPASSWD rule keeps
-this usable in focused/locked).
+Regex search across all blocklists (root-owned files; the sudoers NOPASSWD
+`netmgr search *` keeps it usable in focused/locked).
 
 ### `netmgr allowlist`
 
-- `netmgr allowlist list [--section <infra|base|session>]` — list
-  allowlist domains (works in any mode)
+- `netmgr allowlist list [--section <infra|base|session>]` — list allowlist
+  domains (any mode)
 - `netmgr allowlist search <pattern>` — search allowlist domains
 
-### `netmgr exec-grant add|remove|deploy`
+### `netmgr exec-grant add|remove|deploy|list`
 
-Manage the namespace allowlist (add/remove are `unrestricted`-only):
+Manage the namespace allowlist (`add`/`remove` are `unrestricted` + root;
+`deploy` unrestricted + root; `list` any mode):
 
-- `netmgr exec-grant add <binary> [arg]` — grant a binary. Resolves the real
-  path, then prints the line to sync into `etc/ark/netns-exec-allowlist.txt`
-  (runtime edits revert on the next redeploy unless synced) and warns if
-  something earlier on your PATH would shadow the new shim.
-- `netmgr exec-grant remove <binary> [arg]` — revoke a grant.
+- `netmgr exec-grant add <binary>` — grant a binary. Resolves realpath
+  (canonical PATH or full path), appends one line, `wrappers.deploy()`,
+  prints sync line for `etc/ark/netns-exec-allowlist.txt`, warns on PATH
+  shadow. **No grant argument.** shims ergonomics; allowlist gate.
+- `netmgr exec-grant remove <binary>` — revoke a grant; `wrappers.deploy()`.
+  No grant argument.
 - `netmgr exec-grant list` — show the grants table.
-- `netmgr exec-grant deploy [--bashrc <path>]` — regenerate the thin shims,
-  `inet`, and the generated alias block (root-only). Runs automatically at
-  deploy and on mode transitions; only needed manually after hand-editing
+- `netmgr exec-grant deploy` — **rewrites `inet` + thin shims only**
+  (drops stale shims; cannot change the allowlist; root + unrestricted;
+  **no separate bashrc path**, **no `--force`**, no separate alias block).
+  `wrappers.deploy()`. Runs **at deploy** (`netmgr exec-grant deploy`),
+  **`ark enable`** (`netmgr.wrappers.deploy()`), and **after
+  `exec-grant add`/`remove`** — **NOT on every mode transition**;
+  `ark disable` does not deploy; only needed manually after hand-editing
   the allowlist seed.
 
 ### `netmgr status`
 
-Show current mode, dnsmasq endpoint, and allowlist + blocklist counts
-(custom / upstream / exemptions / generated).
+Current mode, dnsmasq endpoint, allowlist counts (`infra`/`base`/`session`)
+and blocklist counts (custom / upstream / exemptions / generated).
+
+### `netmgr health`
+
+One PASS/FAIL line per check on **stdout**; exit 1 if any check fails.
+
+---
+
+## CLI contract
+
+### Exit codes
+
+**ark** (`ark/scripts/ark/main.py`, `enable.py`, `disable.py`, `abort.py`):
+
+| Code | Meaning |
+|------|---------|
+| `0` | ok; `Nothing to abort`; `ark status` no `fail` |
+| `1` | failure / declined / not-root / `ark status` any `fail` or mode-read failure / `MutationLocked` |
+| `2` | usage error / no subcommand / non-TTY refusal / `--json`+`--verbose` / `--plain`+`--json` |
+| `130` | `SIGINT` (`CANCELLED`, not `FAILED`) |
+
+Root-only after parse. `--help` / `--version` exit 0 unprivileged.
+No-subcommand → help on stderr + `2`. `CANCELLED` ≠ `FAILED` (opslog
+session). `Nothing to abort` is a `0`. `MutationLocked` → `1` naming holder.
+
+**netmgr**: `0` ok (bare `netmgr` prints help); `1` failure (incl.
+`MutationLocked`, `PrereqError`, namespace errors, `netmgr health` any
+check fails); `2` typer usage + `_require_tty` / `_require_target`
+non-TTY / missing-target refusal; app exit codes **verbatim** for
+`netmgr namespace exec` / `inet`; launch failure → traceback + `1`;
+`netmgr health` one line per check on stdout. `netmgr` requires root for
+mutators (`require_root`); reads vary.
+
+### Streams
+
+- **stdout = data only.** Prompts, banners, menu, TLE choices, reboot
+  countdown, warnings, and errors go to **stderr**.
+- `Nothing to abort` is a **stdout** result.
+- `netmgr health` prints one PASS/FAIL line per check to **stdout**.
+- `ark status` `--json` → **one JSON document on stdout**; human report
+  stdout; `-v`/`--plain` affect human output.
+- `ark logs` prints log contents to stdout; diagnostics stderr.
+- `netmgr namespace exec` / `inet` app output passthrough; app stderr
+  passthrough; netmgr's own diagnostics stderr.
+- countdown (`Rebooting in N seconds…`, `N…`) stderr; **never cancellable**.
+
+### JSON output
+
+- `ark status --json`: one document on **every** status path; `checked_at`,
+  `mode`, `sections` (`mode_and_access`, `lockdown`, `network`, `namespace`,
+  `timelock`, `browser_policies`), `summary`, `ok`, `last_transition`.
+  `mode_and_access`/`lockdown`/`network`/`namespace`/`browser_policies`
+  rows `{label, value, ok, hint, detail?}`; `ok` tri-state
+  (`true`/`false`/`null`); `summary` `pass`/`warn`/`fail`/`info`; `ok`
+  tri-state. `timelock` `{active, duration, expires_utc, remaining_secs,
+  state, hint?}`.
+- `ModeError` (mode read failure): `{"ok": false, "error": …}`, exit `1`.
+- `--json` + `--verbose` rejected; `--json` + `--plain` rejected.
+- `netmgr namespace status` JSON `{namespace, veth, routing, name}`.
+- no `--json` for ark `enable`/`disable`/`abort`/`logs`.
 
 ---
 
@@ -251,11 +571,15 @@ Show current mode, dnsmasq endpoint, and allowlist + blocklist counts
 
 | From | Command | Result |
 |------|---------|--------|
-| unrestricted | `ark enable` | → focused (snapshot + cask + sudo removal + reboot) |
-| unrestricted | `ark disable` | No-op: "Already unrestricted" |
-| focused | `ark enable` | Error (run `ark disable` first) |
-| focused | `ark disable` | → unrestricted (TLE-gated; root pw reset + reboot) |
-| locked | `ark disable` | Blocked — lock timer expiry or `ark abort` |
-| any (gate armed) | `ark abort` | Timeshift restore of the pinned snapshot |
-| any | `ark logs [cmd]` | Evidence from the latest run |
-| any | `ark status [-v] [--plain\|--json]` | Live system report (mode, sudo, network, namespace, timelock; exit 1 on issues) |
+| unrestricted | `ark enable` | → focused (ordered pipeline; snapshot + cask + sudo removal + reboot; gate stays armed on post-arm failure) |
+| unrestricted | `ark disable` | converge-to-target — **not** a no-op; no separate unrestricted no-op; TLE-gated; re-applies unrestricted |
+| focused | `ark enable` | Error (`cannot enable from focused mode`; run `ark disable` first) |
+| focused | `ark disable` | → unrestricted (TLE-gated; root pw `4587` + sudo restore + reboot) |
+| locked | `ark disable` | refuse `locked` (lock-timer expiry, then re-run; or `ark abort`) |
+| locked | `ark enable` | Error (`cannot enable from locked mode`) |
+| gate armed (`enable.json`) | `ark abort` | Timeshift restore of pinned snapshot; no `--now` |
+| gate absent + tombstone | `ark abort` | `Nothing to abort` (stdout) `0` |
+| gate absent + no tombstone + `ark-*` snapshot | `ark abort` | refuse `1` (UNKNOWN) |
+| no gate + no tombstone + no snapshot | `ark abort` | `Nothing to abort` (stdout) `0` |
+| any | `ark logs [cmd]` | evidence from latest run (`enable`/`disable`/`abort`); not read by abort |
+| any | `ark status [-v] [--plain\|--json]` | live system report; `sudo ark status`; root-only; no lock; `--json`+`-v` rejected; `--plain`+`--json` rejected; exit `0`/`1` |
