@@ -84,6 +84,8 @@ filters admit RAW always plus `levelno >= floor`.
   `2026-08-01 16:00:00 UTC OK    ark (Preflight) msg`.
 - **Terminal**: stderr, curated view (STEP `>>>`, `OK/WARN/ERROR`, `·` for
   INFO/PROGRESS sub-detail), no timestamp/component, ANSI only when `isatty()`.
+- **Data** (`data()`): stdout plus the file record, bypassing the terminal
+  formatter and the level floor — the pipe-safe channel for answers.
 - **`run()` children**: lines starting with `>>>`, `WARN` or ` ERROR `
   are re-logged at STEP/WARN/ERROR (marker stripped) so module phase progress
   is terminal-visible by default; plain lines and `OK` confirmations stay
@@ -135,15 +137,27 @@ in the repo (not only under `/opt/ark`) means bootstrap tools like the future
 
 ## Conventions
 
-- `info()`/`debug()` are the **only** way to emit per-item detail — never
-  `print()` or ad-hoc per-call formatting — so the STEP/sub-step pattern stays
-  uniform across tools.
-- Helpers: `debug/info/ok/warn/error/exception(msg, *args)` take lazy
-  `%`-style args; `exception()` logs an ERROR with the full trace (`exc_info`).
+- Three output kinds, chosen by what the line is, never by convenience:
+  - **Answers** — tables, listings, per-item results, dry-run previews — go
+    through `data(msg, *args)`: printed to **stdout** and written to the log
+    file, never through the terminal formatter (no prefix, no ANSI, no level
+    floor). This is what keeps `cmd | sort` and `$(cmd)` working.
+  - **Narration** — steps, milestones, progress, warnings, errors — goes
+    through `debug/info/ok/live/warn/error/exception`.
+  - **Machine payloads** — `--json`, `--version`, `RESULT {json}` trailers —
+    are `print()`/`typer.echo` at the CLI boundary: stdout only, not logged.
+- Never hand-roll a dual emit (`print(line); info(line)`): it prints twice
+  whenever the terminal floor admits INFO — that is why `summary()` calls
+  `data()`. A bare `print()` is never correct for human-facing output.
+- Interactive prompts are stderr and unprefixed:
+  `print(prompt, end="", file=sys.stderr, flush=True)`.
+- Helpers: `debug/info/ok/live/warn/error/exception(msg, *args)` take lazy
+  `%`-style args; `data(msg, *args)` applies `%` formatting itself;
+  `exception()` logs an ERROR with the full trace (`exc_info`).
 - Logging is thread-safe (stdlib); step state is a **module global**, not
   thread-local.
-- Terminal output goes to **stderr**, keeping stdout clean for prompts and data
-  output (`blocklist generate`, `timeshift --list`).
+- Terminal output goes to **stderr**; **stdout is reserved for `data()` and
+  machine payloads**.
 
 ## Deliberately omitted
 

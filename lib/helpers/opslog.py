@@ -13,6 +13,7 @@ import; helpers no-op until then.
     opslog.session("enable")          # exact line: === START enable ===
     opslog.set_step("Preflight")      # STEP line + (step) file annotation
     opslog.ok("milestone passed")     # ok / warn / error / info / debug
+    opslog.data("row")                # data: stdout + file, never terminal
     opslog.end_session("enable", "OK")# exact line: === END enable: OK ===
 
 Levels: RAW=0 (verbatim markers — always shown), DEBUG/INFO (file always,
@@ -21,7 +22,8 @@ terminal verbose-only), OK=21 (default terminal floor), PROGRESS=22
 filter-based because RAW sits below DEBUG. File = full record (flush per
 entry); terminal = curated stderr view, ANSI only when a TTY. Never log
 secret values — register_secret()/redact() drive a sink scrubber. Full
-guide: lib/helpers/README.md.
+guide: lib/helpers/README.md. data() is the one non-level helper: stdout plus
+the file record, no terminal formatting.
 """
 
 from __future__ import annotations
@@ -110,6 +112,13 @@ class _FileFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         return record.levelno == RAW or record.levelno >= self._floor
+
+
+class _DataFilter(logging.Filter):
+    """Drop data() records from the terminal sink — stdout already carried them."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not getattr(record, "opslog_data", False)
 
 
 # ── Sink scrubber ─────────────────────────────────────────────────────────────
@@ -326,6 +335,7 @@ def configure(
             term.setLevel(logging.NOTSET)
             term.setFormatter(_TerminalFormatter(sys.stderr.isatty()))
             term.addFilter(_TerminalFilter(terminal_level))
+            term.addFilter(_DataFilter())
             term.addFilter(_SecretScrubber())
             lg.addHandler(term)
 
@@ -360,6 +370,20 @@ def debug(msg: object, *args: object) -> None:
 
 def info(msg: object, *args: object) -> None:
     get_logger().info(msg, *args)
+
+
+def data(msg: object, *args: object) -> None:
+    """Emit a data row: stdout plus the file log, never the terminal sink.
+
+    Tables, listings and per-item results. A bare print() is never correct for
+    these: it would skip the file record and the secret scrubber.
+    """
+    text = str(msg) % args if args else str(msg)
+    for secret in _secrets:
+        if secret in text:
+            text = text.replace(secret, "<redacted>")
+    print(text, flush=True)
+    get_logger().info(text, extra={"opslog_data": True})
 
 
 def ok(msg: object, *args: object) -> None:
@@ -469,16 +493,15 @@ def summary(rows: list, log_path: str = "") -> None:
 
     rows: (label, status, elapsed_seconds, message); status is one of
     OK/SKIP/PARTIAL/FAIL/not-run. SKIP and not-run rows are listed but
-    excluded from the slowest table. Rows use print()+info() dual-emit so
-    they stay terminal-visible (20-A behavior, D11) and land in the file.
+    excluded from the slowest table. Rows go through data(): stdout plus the
+    file record, never the terminal formatter.
     """
     ok("Summary:")
     for label, status, _elapsed, message in rows:
         line = f"  {label:<18} {status}"
         if message:
             line += " -- " + message
-        print(line)
-        info(line)
+        data(line)
     ran = [
         (label, elapsed)
         for label, status, elapsed, _ in rows
@@ -489,11 +512,9 @@ def summary(rows: list, log_path: str = "") -> None:
         ok("Slowest modules:")
         for label, elapsed in ran:
             line = f"  {label:<18} {elapsed:.0f}s"
-            print(line)
-            info(line)
+            data(line)
     if log_path:
-        print("  Full log: " + log_path)
-        info("Full log: " + log_path)
+        data("  Full log: " + log_path)
 
 
 def error_with_tail(
@@ -798,6 +819,7 @@ def _self_test(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
     set_step("demo")
     debug("debug line — file only (terminal only with --verbose)")
     info("info line — file only (terminal only with --verbose)")
+    data("data line — stdout + file, terminal skipped")
     live("progress line — visible by default (dim)")
     ok("milestone passed")
     warn("non-fatal warning")
