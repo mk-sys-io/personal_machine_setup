@@ -88,6 +88,7 @@ _PLACEHOLDER.addHandler(logging.NullHandler())
 # (record.levelno >= hdlr.level) would silently drop the session markers.
 # Both handlers stay at level 0 (NOTSET) and floors are enforced here.
 
+
 class _TerminalFilter(logging.Filter):
     """Admit RAW always plus anything at/above the terminal floor."""
 
@@ -115,6 +116,7 @@ class _FileFilter(logging.Filter):
 # Redacts any registered secret from every record before it is written, so a
 # missed call site or an f-string cannot leak a value that was ever registered.
 
+
 class _SecretScrubber(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         if not _secrets:
@@ -138,6 +140,7 @@ class _SecretScrubber(logging.Filter):
 
 # ── Flush-per-record file handler ─────────────────────────────────────────────
 
+
 class _FlushFileHandler(logging.FileHandler):
     """FileHandler flushed per record — a SIGKILL never loses the tail."""
 
@@ -150,6 +153,7 @@ class _FlushFileHandler(logging.FileHandler):
 # The (current step) lives in the file (full detail) only; the terminal gets it
 # via the STEP line itself. A filter injects the fields so the formatter stays
 # static.
+
 
 class _StepFilter(logging.Filter):
     """Injects component + (current step) onto records for the file handler."""
@@ -241,6 +245,7 @@ class _TerminalFormatter(logging.Formatter):
 # create a wrong-owner tree. The log dir itself (parent of `file`) is created on
 # demand; hardened to root 0750 only when running as root (ark is sudo-launched).
 
+
 def _ensure_log_dir(file: str, base_dir: str | None, ownership: str = "root") -> None:
     parent = os.path.dirname(os.path.abspath(file))
     if base_dir is not None and not os.path.isdir(base_dir):
@@ -258,6 +263,7 @@ def _ensure_log_dir(file: str, base_dir: str | None, ownership: str = "root") ->
 
 
 # ── Public API ────────────────────────────────────────────────────────────────
+
 
 def _normalize_level(level: int | str) -> int:
     """Resolve a level given as int or registered name (e.g. "OK", "WARNING")."""
@@ -431,6 +437,7 @@ _TAIL_LINES = 10
 # Python-side 20.2 additions. Bash-side (grammar, self-prime, config
 # retirement) lives in 20-C and is not touched here.
 
+
 def module_session(label: str) -> None:
     """Open a byte-stable module section (closed by end_module)."""
     raw(f"=== START {label} ===")
@@ -489,7 +496,9 @@ def summary(rows: list, log_path: str = "") -> None:
         info("Full log: " + log_path)
 
 
-def error_with_tail(msg: object, tail: str = "", hint: str = "", log_path: str = "") -> None:
+def error_with_tail(
+    msg: object, tail: str = "", hint: str = "", log_path: str = ""
+) -> None:
     """Log an ERROR carrying cause + fix hint; always names the log path."""
     parts = [str(msg)]
     if tail:
@@ -710,7 +719,9 @@ def run(
         except subprocess.TimeoutExpired:
             pass
         end_module(tag, rc, time.monotonic() - start)
-        error(f"{tag}: log write failed ({failures[0]}) -- aborting, transcript truncated")
+        error(
+            f"{tag}: log write failed ({failures[0]}) -- aborting, transcript truncated"
+        )
         raise failures[0]
     elapsed = time.monotonic() - start
     end_module(tag, rc, elapsed)
@@ -729,10 +740,10 @@ def run(
     return rc, output
 
 
-
 # ── Optional CLI convenience (developer-facing tools only) ────────────────────
 # Production tools (ark) never expose these — they show steps/milestones only
 # and reveal detail through `ark logs <cmd>`. Install.py-style tools opt in.
+
 
 def add_cli_args(parser: argparse.ArgumentParser) -> None:
     """Add --verbose/--quiet/--log-file to a tool's argument parser."""
@@ -779,9 +790,8 @@ def configure_from_args(
 # python3 lib/helpers/opslog.py --self-test runs a demo session (file + terminal,
 # DEBUG/INFO file-only by default); re-run with --verbose to see them live.
 
-def _self_test(
-    parser: argparse.ArgumentParser, args: argparse.Namespace
-) -> None:
+
+def _self_test(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     logfile = os.path.join(tempfile.gettempdir(), "opslog-selftest.log")
     configure_from_args(parser, args, "selftest", default_file=logfile)
     session("selftest")
@@ -801,9 +811,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description="opslog shared logging module — self-test"
     )
-    parser.add_argument(
-        "--self-test", action="store_true", help="Run a demo session"
-    )
+    parser.add_argument("--self-test", action="store_true", help="Run a demo session")
     add_cli_args(parser)
     args = parser.parse_args()
     if not args.self_test:
