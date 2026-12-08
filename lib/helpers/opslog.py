@@ -333,7 +333,11 @@ def configure(
         if echo:
             term = logging.StreamHandler(sys.stderr)
             term.setLevel(logging.NOTSET)
-            term.setFormatter(_TerminalFormatter(sys.stderr.isatty()))
+            term.setFormatter(
+                _TerminalFormatter(
+                    sys.stderr.isatty() and not os.environ.get("NO_COLOR")
+                )
+            )
             term.addFilter(_TerminalFilter(terminal_level))
             term.addFilter(_DataFilter())
             term.addFilter(_SecretScrubber())

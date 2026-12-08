@@ -83,7 +83,8 @@ filters admit RAW always plus `levelno >= floor`.
   tail). `mode="w"` truncates per run and re-chmods root 0640. Line format:
   `2026-08-01 16:00:00 UTC OK    ark (Preflight) msg`.
 - **Terminal**: stderr, curated view (STEP `>>>`, `OK/WARN/ERROR`, `·` for
-  INFO/PROGRESS sub-detail), no timestamp/component, ANSI only when `isatty()`.
+  INFO/PROGRESS sub-detail), no timestamp/component, ANSI only when `isatty()`;
+  colour is disabled when `NO_COLOR` is set to a non-empty value.
 - **Data** (`data()`): stdout plus the file record, bypassing the terminal
   formatter and the level floor — the pipe-safe channel for answers.
 - **`run()` children**: lines starting with `>>>`, `WARN` or ` ERROR `
