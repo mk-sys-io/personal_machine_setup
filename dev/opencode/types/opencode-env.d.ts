@@ -1,25 +1,7 @@
 // Typecheck-only ambient declarations for opencode custom tools.
-// Runtime module (@opencode-ai/plugin, Bun, import.meta) comes from opencode's
-// embedded Bun runtime — these declarations exist only so `tsc -p` passes.
+// Runtime globals (Bun, import.meta) come from opencode's embedded Bun
+// runtime — these declarations exist only so `tsc -p` passes.
 // This file is NOT deployed (excluded in `make dev`).
-
-declare module "@opencode-ai/plugin" {
-	export type ToolExecuteArgs = { input: string; version?: string };
-
-	export const tool: {
-		schema: {
-			string(): {
-				describe(desc: string): unknown;
-				optional(): { describe(desc: string): unknown };
-			};
-		};
-		(definition: {
-			description: string;
-			args: unknown;
-			execute(args: ToolExecuteArgs): string | Promise<string>;
-		}): unknown;
-	};
-}
 
 declare module "path" {
 	export function join(...parts: string[]): string;
@@ -44,6 +26,12 @@ declare const Bun: {
 declare const process: {
 	env: Record<string, string | undefined>;
 };
+
+// Bun provides timers and console at runtime — declared here so `tsc -p`
+// passes without DOM or Node type packages. The timer handle is opaque.
+declare function setInterval(callback: () => void, ms: number): unknown;
+declare function clearInterval(timer: unknown): void;
+declare const console: { error(...args: unknown[]): void };
 
 interface ImportMeta {
 	dir: string;
