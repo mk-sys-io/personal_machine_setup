@@ -25,10 +25,19 @@ Cmnd_Alias NET = /usr/bin/systemctl restart NetworkManager, \
                  /usr/bin/systemctl restart nftables, \
                  /usr/sbin/ip link set *, /usr/sbin/rfkill
 Cmnd_Alias NETMGR = /usr/local/bin/netmgr namespace exec *, \
-                    /usr/local/bin/netmgr exec-grant *, \
+                    /usr/local/bin/netmgr namespace status, \
+                    /usr/local/bin/netmgr exec-grant list, \
                     /usr/local/bin/netmgr allowlist list *, \
                     /usr/local/bin/netmgr allowlist search *, \
                     /usr/local/bin/netmgr status, \
+                    /usr/local/bin/netmgr stats, \
+                    /usr/local/bin/netmgr health *, \
+                    /usr/local/bin/netmgr logs, \
+                    /usr/local/bin/netmgr lookup *, \
+                    /usr/local/bin/netmgr verify, \
+                    /usr/local/bin/netmgr check, \
+                    /usr/local/bin/netmgr sources list, \
+                    /usr/local/bin/netmgr exempt list, \
                     /usr/local/bin/netmgr search *
 Cmnd_Alias CORE = /usr/local/bin/ark, \
                   {{ .Env.ARK_DATA_PATH }}/scripts/immutable.sh *
