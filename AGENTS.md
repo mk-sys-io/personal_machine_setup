@@ -11,8 +11,7 @@
 | --- | --- |
 | `dotfiles/` → desktop env | `make dotfiles` (runs `clean-stale` first) → `~/.config/` |
 | `dev/` + `tools/` → tooling | `make dev` / `make tools` → `~/.config/`, `~/.local/bin/` |
-| `dev/harness/` → shared agent assets (`AGENTS.md`, `skills/`) | `make dev` → `~/.config/opencode/AGENTS.md`, `~/.pi/agent/AGENTS.md`, `~/.agents/skills/` |
-| `dev/pi/` → Pi agent | `make dev` → `~/.pi/agent/` |
+| `dev/harness/` → shared agent assets (`AGENTS.md`, `skills/`) | `make dev` → `~/.config/opencode/AGENTS.md`, `~/.agents/skills/` |
 | `lib/` → system modules (`NN-name.sh/.py`); exit codes 0=pass 1=fail 2=skip 3=partial | `./install.py` or singly `bash lib/NN-x.sh` |
 | Ark lockdown (`ark/`, `etc/ark/`) | `./install.py --only 60,61` → `/opt/ark` |
 | `scout/` → free-model facade (manual, not in install.py) | `make scout` → `~/.config/scout/`, `~/.local/bin/scout`, user units; runbook `scout/docs/operating.md` |
