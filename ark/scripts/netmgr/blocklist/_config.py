@@ -6,6 +6,7 @@ blocklist-exceptions.txt live in both the repo (ARK_REPO_ETC_PATH) and
 live (ARK_DATA_PATH) locations; netmgr always edits the repo copy, then
 _sync_to_live() pushes to the live dir.
 """
+
 from __future__ import annotations
 
 import os
@@ -46,10 +47,6 @@ DOMAIN_RE: re.Pattern[str] = re.compile(
     r"(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*$"
 )
 MAX_DOMAIN_LEN: int = 253
-
-
-class BlocklistError(Exception):
-    """Raised when a blocklist operation fails."""
 
 
 def _valid_domain(d: str) -> bool:
@@ -107,23 +104,30 @@ def _sync_to_live(rel_path: str) -> None:
 
 
 def _repo_file(rel_path: str) -> list[str]:
-    """Read the repo copy of a mutable file as lines.
+    """Read the repo copy of a mutable file as lines; read-only; never creates.
 
-    If the repo copy is missing, adopt the live copy (preserves a
-    deploy-seeded state), else seed an empty file. Guarantees the repo
-    copy exists afterward. Mutations always operate on the repo copy.
+    If the repo copy is missing, read the live copy read-only; if neither
+    exists, return []. Mutations always operate on the repo copy.
     """
     repo = f"{REPO_DOMAINS_DIR}/{rel_path}"
     live = f"{DOMAINS_DIR}/focused/{rel_path}"
-    if not os.path.isfile(repo):
-        os.makedirs(REPO_DOMAINS_DIR, exist_ok=True)
-        if os.path.isfile(live):
-            shutil.copy2(live, repo)
-        else:
-            with open(repo, "w"):
-                pass
-    with open(repo) as f:
+    if os.path.isfile(repo):
+        source = repo
+    elif os.path.isfile(live):
+        source = live
+    else:
+        return []
+    with open(source) as f:
         return f.readlines()
+
+
+def _chown_user(path: str) -> None:
+    """Give a repo artifact to the invoking sudo user; no-op otherwise."""
+    if os.geteuid() != 0:
+        return
+    uid, gid = os.environ.get("SUDO_UID"), os.environ.get("SUDO_GID")
+    if uid and gid:
+        os.chown(path, int(uid), int(gid))
 
 
 def _write_repo_file(rel_path: str, lines: list[str]) -> None:
@@ -134,10 +138,14 @@ def _write_repo_file(rel_path: str, lines: list[str]) -> None:
     644 — so non-root users can't modify them.
     """
     repo = f"{REPO_DOMAINS_DIR}/{rel_path}"
+    repo_dir_missing = not os.path.isdir(REPO_DOMAINS_DIR)
     os.makedirs(REPO_DOMAINS_DIR, exist_ok=True)
+    if repo_dir_missing:
+        _chown_user(REPO_DOMAINS_DIR)
     _remove_immutable(repo)
     with open(repo, "w") as f:
         f.writelines(lines)
+    _chown_user(repo)
     _sync_to_live(rel_path)
     live = f"{DOMAINS_DIR}/focused/{rel_path}"
     os.chown(live, 0, 0)

@@ -3,9 +3,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -27,6 +29,10 @@ class NetworkError(Exception):
 
 class PrereqError(Exception):
     """Raised when a non-network prerequisite fails."""
+
+
+class UsageError(Exception):
+    """Usage refusal (bad invocation) — maps to exit 2, not an operational failure."""
 
 
 # ── Network checks ────────────────────────────────────────────────────────────
@@ -381,7 +387,7 @@ def find_tle() -> str:
 
 def require_root() -> None:
     if os.geteuid() != 0:
-        raise PrereqError("must run as root")
+        raise PrereqError(f"must run as root; re-run: sudo {shlex.join(sys.argv)}")
 
 
 def require_openssl() -> None:

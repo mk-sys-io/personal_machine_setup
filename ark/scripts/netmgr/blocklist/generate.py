@@ -3,6 +3,7 @@
 Split from netmgr/blocklist.py (P13). Merges all sources into
 blocklist.<format>.conf (``local=/domain/`` + ``server=/domain/#`` exceptions).
 """
+
 from __future__ import annotations
 
 import glob
@@ -14,6 +15,7 @@ from typing import TYPE_CHECKING
 
 import opslog
 
+from ..errors import BlocklistError
 from ._config import (
     BATCH_SIZE,
     CUSTOM_FILE,
@@ -21,7 +23,6 @@ from ._config import (
     EXCEPTIONS_FILE,
     OUTPUT_FILE,
     UPSTREAM_DIR,
-    BlocklistError,
     _read_domains,
     _read_exclude,
     ensure_domains_dir,
@@ -88,9 +89,7 @@ def generate() -> None:
         exceptions = _read_domains(EXCEPTIONS_FILE)
 
     df: pl.DataFrame = (
-        pl.DataFrame({"domain": all_domains})
-        .unique(subset=["domain"])
-        .sort("domain")
+        pl.DataFrame({"domain": all_domains}).unique(subset=["domain"]).sort("domain")
     )
 
     if exclude:
@@ -138,7 +137,9 @@ def generate() -> None:
             "  %d domains (local=/domain/), %d source file(s)%s",
             total,
             len(upstream_files) + (1 if has_custom else 0),
-            f", {len(exceptions)} exception(s) (server=/domain/#)" if exceptions else "",
+            f", {len(exceptions)} exception(s) (server=/domain/#)"
+            if exceptions
+            else "",
         )
     except Exception as e:
         if os.path.exists(tmp_path):

@@ -20,13 +20,13 @@ from urllib.request import Request, urlopen
 
 import opslog
 
+from ..errors import BlocklistError
 from ._config import (
     DOWNLOAD_TIMEOUT,
     FETCH_TOTAL_TIMEOUT,
     SOURCES_FILE,
     UPSTREAM_DIR,
     USER_AGENT,
-    BlocklistError,
     _valid_domain,
     ensure_upstream_dir,
 )
@@ -181,6 +181,7 @@ def download(urls: list[str] | None = None, *, name: str | None = None) -> None:
     # sources.json mode
     sources = _load_sources()
     changed = False
+    failed: list[tuple[str, str]] = []
 
     for src in sources:
         if not src.get("enabled", False):
@@ -194,11 +195,13 @@ def download(urls: list[str] | None = None, *, name: str | None = None) -> None:
         opslog.info("Downloading: %s (%s)", source_id, url)
         content = _fetch_url(url)
         if content is None:
+            failed.append((source_id, "fetch failed"))
             continue
 
         domains = _parse_content(content)
         if not domains:
             opslog.error("No domains found in %s -- not a valid blocklist", url)
+            failed.append((source_id, "no domains"))
             continue
 
         _save_domains(filepath, domains)
@@ -207,18 +210,25 @@ def download(urls: list[str] | None = None, *, name: str | None = None) -> None:
 
     # Prune upstream files no longer referenced by enabled sources so
     # generate() (which globs upstream/*.txt) never merges delisted sources.
-    enabled_ids = {
-        str(src.get("id", _extract_source_id(str(src.get("url", "")))))
-        for src in sources
-        if src.get("enabled", False) and str(src.get("url", ""))
-    }
-    for stale in glob.glob(os.path.join(UPSTREAM_DIR, "*.txt")):
-        if os.path.splitext(os.path.basename(stale))[0] not in enabled_ids:
-            os.remove(stale)
-            opslog.info("Pruned stale source: %s", os.path.basename(stale))
+    # Skipped when any source failed: a transient failure must not delete a
+    # previously downloaded file.
+    if not failed:
+        enabled_ids = {
+            str(src.get("id", _extract_source_id(str(src.get("url", "")))))
+            for src in sources
+            if src.get("enabled", False) and str(src.get("url", ""))
+        }
+        for stale in glob.glob(os.path.join(UPSTREAM_DIR, "*.txt")):
+            if os.path.splitext(os.path.basename(stale))[0] not in enabled_ids:
+                os.remove(stale)
+                opslog.info("Pruned stale source: %s", os.path.basename(stale))
 
     if changed:
         opslog.info("Download complete. Run 'netmgr generate' to rebuild blocklist.")
+
+    if failed:
+        ids = [sid for sid, _ in failed]
+        raise BlocklistError(f"{len(failed)} source(s) failed: " + ", ".join(ids))
 
 
 def _download_single_url(url: str, *, name: str | None = None) -> None:
@@ -234,12 +244,12 @@ def _download_single_url(url: str, *, name: str | None = None) -> None:
     opslog.info("Downloading: %s (%s)", source_id, url)
     content = _fetch_url(url)
     if content is None:
-        return
+        raise BlocklistError(f"download failed: {url}")
 
     domains = _parse_content(content)
     if not domains:
         opslog.error("No domains found in %s -- not a valid blocklist", url)
-        return
+        raise BlocklistError(f"no domains found in {url}")
 
     _save_domains(filepath, domains)
     opslog.info("  Saved: %s.txt (%d domains)", source_id, len(domains))

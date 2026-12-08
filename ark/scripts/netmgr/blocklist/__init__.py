@@ -7,8 +7,10 @@ live (ARK_DATA_PATH) copies; netmgr always edits the repo copy, then
 _sync_to_live() pushes to the live dir.  User commits repo changes for
 portability.
 """
+
 from __future__ import annotations
 
+from ..errors import BlocklistError
 from ._config import (
     ARK_REPO_ETC_PATH,
     BATCH_SIZE,
@@ -33,7 +35,6 @@ from ._config import (
     SOURCES_REPO_FILE,
     UPSTREAM_DIR,
     USER_AGENT,
-    BlocklistError,
     _read_domains,
     _read_exceptions,
     _read_exclude,
