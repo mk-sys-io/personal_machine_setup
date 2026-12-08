@@ -9,15 +9,18 @@ sudo, locked has no sudo at all). Mode transitions are ark-only; editing is
 data-only — unrestricted DNS doesn't enforce the allowlist, so no redeploy on
 edit; ark applies the current files at the next transition.
 """
+
 from __future__ import annotations
 
 import os
 import re
+import shutil
+import sys
 from pathlib import Path
 
 import opslog
 
-from .guards import require_unrestricted
+from .guards import UsageError, require_unrestricted
 
 # Gomplate-templated constant
 LOCKED_DIR = "{{ .Env.ARK_DATA_PATH }}/domains/locked"
@@ -59,6 +62,10 @@ def _read_lines(path: str) -> list[str]:
             return f.readlines()
     except FileNotFoundError:
         return []
+    except PermissionError as e:
+        raise AllowlistError(f"cannot read {path}: permission denied") from e
+    except OSError as e:
+        raise AllowlistError(f"cannot read {path}: {e}") from e
 
 
 def _write(path: str, lines: list[str]) -> None:
@@ -73,8 +80,19 @@ def _write(path: str, lines: list[str]) -> None:
         os.chown(target, 0, 0)
 
 
+def _confirm(prompt: str) -> bool:
+    """Ask [y/N]; enter aborts. Needs a terminal."""
+    if not sys.stdin.isatty():
+        raise UsageError("confirmation requires a terminal - pass --yes")
+    print(prompt + " [y/N]: ", end="", file=sys.stderr, flush=True)
+    try:
+        return input().strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
 def counts() -> dict[str, int]:
-    """Per-section domain counts; graceful 0 when unprivileged (files are 640)."""
+    """Per-section domain counts; missing sections count as 0; read errors fail."""
     result: dict[str, int] = {}
     for name in ("infra", "base", "session"):
         result[name] = 0
@@ -84,22 +102,29 @@ def counts() -> dict[str, int]:
                     stripped = line.strip()
                     if stripped and not stripped.startswith("#"):
                         result[name] += 1
-        except (FileNotFoundError, PermissionError, OSError):
+        except FileNotFoundError:
             pass
+        except PermissionError as e:
+            raise AllowlistError(
+                f"cannot read {SECTIONS[name]}: permission denied"
+            ) from e
+        except OSError as e:
+            raise AllowlistError(f"cannot read {SECTIONS[name]}: {e}") from e
     return result
 
 
 # ── Read (any mode) ───────────────────────────────────────────────────────────
+
 
 def list_sections(section: str | None = None) -> None:
     """List allowlist domains with per-section headers."""
     for name in ("infra", "base", "session"):
         if section and name != section:
             continue
-        opslog.info("=== %s ===", name.upper())
+        opslog.data(f"=== {name.upper()} ===")
         for line in _read_lines(SECTIONS[name]):
-            opslog.info("%s", line.rstrip("\n"))
-        opslog.info("")
+            opslog.data(line.rstrip("\n"))
+        opslog.data("")
 
 
 def search(pattern: str) -> None:
@@ -116,13 +141,14 @@ def search(pattern: str) -> None:
             if not stripped or stripped.startswith("#"):
                 continue
             if compiled.search(stripped):
-                opslog.info("[%s] %s", name, stripped)
+                opslog.data(f"[{name}] {stripped}")
                 found += 1
     if not found:
-        opslog.info("No matches for: %s", pattern)
+        opslog.data(f"No matches for: {pattern}")
 
 
 # ── Write (unrestricted only) ─────────────────────────────────────────────────
+
 
 def add(section: str, domains: list[str]) -> None:
     """Add domain(s) to an allowlist section (lower/strip, validate, dedupe)."""
@@ -184,9 +210,22 @@ def remove(section: str, domains: list[str]) -> None:
         opslog.info("Removed from %s allowlist: %s", section, d)
 
 
-def clear_session() -> None:
+def clear_session(*, yes: bool = False, dry_run: bool = False) -> None:
     """Clear the session allowlist. Data-only — no redeploy (ark applies at the
     next transition; unrestricted DNS doesn't enforce the allowlist)."""
     require_unrestricted()
-    _write(SECTIONS["session"], [])
+    path = SECTIONS["session"]
+    n = sum(
+        1
+        for line in _read_lines(path)
+        if line.strip() and not line.strip().startswith("#")
+    )
+    if dry_run:
+        opslog.data(f"Would clear: {n} session domain(s)")
+        return
+    if not yes and not _confirm(f"Clear {n} session domain(s)?"):
+        raise AllowlistError("Clear cancelled.")
+    if os.path.isfile(path):
+        shutil.copy2(path, path + ".bak")
+    _write(path, [])
     opslog.info("Cleared: session domains")

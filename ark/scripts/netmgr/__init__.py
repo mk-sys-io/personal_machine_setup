@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sys
 from typing import Annotated
 
@@ -23,9 +24,24 @@ from .firewall import apply as apply_firewall
 from .policies import deploy as deploy_policies
 from .policies import deploy_if_needed
 
+# NB: gomplate renders this file at deploy time — never write a literal
+# double-brace template sequence here; it is parsed, not printed.
 NETMGR_VERSION = "1.0.0"
 
-app = typer.Typer(help="Network management for ark", add_completion=False)
+# Privilege lives in per-command examples, never in summaries: root-only
+# commands carry `Example: sudo netmgr ...` in their docstring. Do not add
+# "(sudo)" to a summary — a marker on some rows implies its absence means
+# "runs as you", which is false for the 26 other root-requiring commands.
+app = typer.Typer(
+    help="Network management for ark",
+    add_completion=False,
+    context_settings={"help_option_names": ["-h", "--help"]},
+    epilog=(
+        "Settings are baked at deploy time from the ark config; "
+        "netmgr has no per-command configuration flags. "
+        "Commands that need root show a sudo example in their own --help."
+    ),
+)
 ns_app = typer.Typer(help="Network namespace management")
 sys_app = typer.Typer(help="System DNS configuration")
 al_app = typer.Typer(help="Allowlist management (read any mode, edit unrestricted)")
@@ -42,42 +58,59 @@ app.add_typer(ex_app, name="exempt")
 
 @app.command()
 def configure(
-    mode: Annotated[str, typer.Argument(help="Mode to configure")],
+    mode: Annotated[str, typer.Argument()],
 ) -> None:
-    """Configure DNS + firewall + policies."""
-    configure_dns(mode)
-    apply_firewall(mode)
-    deploy_if_needed()
+    """Configure DNS + firewall + policies.
+
+    Example: sudo netmgr configure locked
+    """
+    guards.require_root()
+    with held("configure"):
+        guards.require_root()
+        configure_dns(mode)
+        apply_firewall(mode)
+        deploy_if_needed()
 
 
 @app.command()
 def generate() -> None:
-    """Generate blocklist from all sources."""
-    from .blocklist import generate as _generate
+    """Generate blocklist from all sources.
 
-    _generate()
+    Example: sudo netmgr generate
+    """
+    guards.require_root()
+    with held("generate"):
+        guards.require_root()
+        from .blocklist import generate as _generate
+
+        _generate()
 
 
 @app.command()
 def download(
-    urls: Annotated[list[str], typer.Argument(help="URL(s) to download")],
+    urls: Annotated[list[str], typer.Argument()],
     name: Annotated[str | None, typer.Option("--name", "-n")] = None,
 ) -> None:
     """Download upstream blocklist(s).
 
     Example: sudo netmgr download https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts
     """
-    from .blocklist import download as _download
+    guards.require_root()
+    with held("download"):
+        guards.require_root()
+        from .blocklist import download as _download
 
-    _download(urls=urls, name=name)
+        _download(urls=urls, name=name)
 
 
 @app.command()
 def add(
-    domains: Annotated[list[str], typer.Argument(help="Domain(s) to add")],
+    domains: Annotated[
+        list[str] | None, typer.Argument(help="Domain(s) to add (or use --file)")
+    ] = None,
     group: Annotated[
         str | None,
-        typer.Option("--group", "-g", help="Target group banner (existing or new)"),
+        typer.Option("--group", "-g", help="Target group (existing or new)"),
     ] = None,
     file: Annotated[
         str | None, typer.Option("--file", help="Bulk import domains from a file")
@@ -89,7 +122,7 @@ def add(
 
     Example: sudo netmgr add example.com
     """
-    if not sys.stdin.isatty() and not yes:
+    if not sys.stdin.isatty() and not yes and not dry_run:
         _require_tty("No terminal: pass --yes")
     guards.require_unrestricted()
     guards.require_root()
@@ -98,29 +131,27 @@ def add(
     with held("blocklist add"):
         guards.require_unrestricted()
         guards.require_root()
-        _add(domains=domains, group=group, file=file, yes=yes, dry_run=dry_run)
+        _add(domains=domains or [], group=group, file=file, yes=yes, dry_run=dry_run)
 
 
 def _require_target(domain: str | None, group: str | None) -> None:
     """Validate a domain or --group was provided; gate edit to unrestricted."""
     if domain is None and group is None:
-        typer.echo("Provide a domain or --group", err=True)
-        raise typer.Exit(code=2)
+        raise guards.UsageError("Provide a domain or --group")
     guards.require_unrestricted()
     guards.require_root()
 
 
-def _require_tty(message: str) -> None:
-    """Usage refusal for a non-TTY caller; message names the exact bypass flag."""
-    typer.echo(message, err=True)
-    raise typer.Exit(code=2)
+def _require_tty(message: str, *, hint: str = "--yes") -> None:
+    """Usage refusal for a non-TTY caller; raises guards.UsageError (exit 2)."""
+    raise guards.UsageError(f"{message} (re-run: {shlex.join(sys.argv)} {hint})")
 
 
 @app.command()
 def block(
     domain: Annotated[str | None, typer.Argument(help="Domain to block")] = None,
     group: Annotated[
-        str | None, typer.Option("--group", "-g", help="Group/banner name")
+        str | None, typer.Option("--group", "-g", help="Group name")
     ] = None,
     yes: Annotated[bool, typer.Option("-y", "--yes")] = False,
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
@@ -130,7 +161,7 @@ def block(
     Example: sudo netmgr block example.com
     """
     _require_target(domain, group)
-    if not sys.stdin.isatty() and not yes:
+    if not sys.stdin.isatty() and not yes and not dry_run:
         _require_tty("No terminal: pass --yes")
     from .blocklist import block as _block
 
@@ -144,14 +175,17 @@ def block(
 def unblock(
     domain: Annotated[str | None, typer.Argument(help="Domain to unblock")] = None,
     group: Annotated[
-        str | None, typer.Option("--group", "-g", help="Group/banner name")
+        str | None, typer.Option("--group", "-g", help="Group name")
     ] = None,
     yes: Annotated[bool, typer.Option("-y", "--yes")] = False,
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
 ) -> None:
-    """Comment out a domain/group + add to exclude -> allowed."""
+    """Comment out a domain/group + add to exclude -> allowed.
+
+    Example: sudo netmgr unblock example.com
+    """
     _require_target(domain, group)
-    if not sys.stdin.isatty() and not yes:
+    if not sys.stdin.isatty() and not yes and not dry_run:
         _require_tty("No terminal: pass --yes")
     from .blocklist import unblock as _unblock
 
@@ -165,14 +199,17 @@ def unblock(
 def remove(
     domain: Annotated[str | None, typer.Argument(help="Domain to remove")] = None,
     group: Annotated[
-        str | None, typer.Option("--group", "-g", help="Group/banner name")
+        str | None, typer.Option("--group", "-g", help="Group name")
     ] = None,
     yes: Annotated[bool, typer.Option("-y", "--yes")] = False,
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
 ) -> None:
-    """Delete a domain/group from custom + add to exclude."""
+    """Delete a domain/group from custom + add to exclude.
+
+    Example: sudo netmgr remove example.com
+    """
     _require_target(domain, group)
-    if not sys.stdin.isatty() and not yes:
+    if not sys.stdin.isatty() and not yes and not dry_run:
         _require_tty("No terminal: pass --yes")
     from .blocklist import remove as _remove
 
@@ -186,7 +223,10 @@ def remove(
 def lookup(
     domain: Annotated[str, typer.Argument(help="Domain to look up")],
 ) -> None:
-    """Show blocked/exempt status for a domain (exemption wins)."""
+    """Show blocked/exempt status for a domain (exemption wins).
+
+    Example: netmgr lookup example.com
+    """
     from .blocklist import lookup as _lookup
 
     _lookup(domain=domain)
@@ -194,9 +234,12 @@ def lookup(
 
 @app.command()
 def search(
-    pattern: Annotated[str, typer.Argument(help="Regex pattern to search for")],
+    pattern: Annotated[str, typer.Argument()],
 ) -> None:
-    """Regex search across all blocklists."""
+    """Search all blocklists by regex.
+
+    Example: netmgr search tracker
+    """
     from .blocklist import search as _search
 
     _search(pattern=pattern)
@@ -205,17 +248,30 @@ def search(
 @app.command()
 def purge(
     targets: Annotated[
-        list[str] | None, typer.Argument(help="UUID(s) or position(s) to purge")
+        list[str] | None,
+        typer.Argument(help="Source ID prefix(es) or printed position(s) to purge"),
     ] = None,
     all_domains: Annotated[bool, typer.Option("--all")] = False,
     yes: Annotated[bool, typer.Option("-y", "--yes")] = False,
+    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
 ) -> None:
     """Remove downloaded blocklist(s).
 
     Example: sudo netmgr purge --all --yes
     """
-    if not sys.stdin.isatty() and not ((targets or all_domains) and yes):
-        _require_tty("No terminal: pass targets (or --all) and --yes")
+    if not sys.stdin.isatty():
+        if not (targets or all_domains):
+            need_yes = not dry_run and not yes
+            message = "No terminal: pass targets or --all"
+            hint = "--all"
+            if need_yes:
+                message += " and --yes"
+                hint += " --yes"
+            _require_tty(message, hint=hint)
+
+        if not dry_run and not yes:
+            _require_tty("No terminal: pass --yes")
+
     guards.require_unrestricted()
     guards.require_root()
     from .blocklist import purge as _purge
@@ -223,12 +279,17 @@ def purge(
     with held("blocklist purge"):
         guards.require_unrestricted()
         guards.require_root()
-        _purge(all_domains=all_domains, targets=targets, yes=yes)
+        _purge(all_domains=all_domains, targets=targets, yes=yes, dry_run=dry_run)
 
 
 @app.command()
 def stats() -> None:
-    """Show domain counts per file."""
+    """Show domain counts per file.
+
+    Example: sudo netmgr stats
+    """
+    guards.require_root()
+
     from .blocklist import stats as _stats
 
     _stats()
@@ -236,7 +297,10 @@ def stats() -> None:
 
 @app.command()
 def verify() -> None:
-    """Verify blocklist file integrity."""
+    """Verify blocklist file integrity.
+
+    Example: netmgr verify
+    """
     from .blocklist import verify as _verify
 
     _verify()
@@ -257,24 +321,20 @@ def src_list() -> None:
 
     sources = load_sources()
     if not sources:
-        opslog.info("No sources configured.")
+        opslog.data("No sources configured.")
         return
 
-    opslog.info(
-        "  %-6s %-40s %-30s %10s",
-        "TYPE",
-        "ID",
-        "CATEGORIES",
-        "STATUS",
+    opslog.data(
+        "  {:<6} {:<40} {:<30} {:>10}".format("TYPE", "ID", "CATEGORIES", "STATUS")
     )
-    opslog.info("  " + "-" * 90)
+    opslog.data("  " + "-" * 90)
     for src in sources:
         stype = str(src.get("type", "user"))
         sid = str(src.get("id", ""))
         cats_raw = src.get("categories", [])
         cats = ", ".join(cats_raw) if isinstance(cats_raw, list) and cats_raw else "-"
         enabled = "ENABLED" if src.get("enabled") else "DISABLED"
-        opslog.info("  [%-4s] %-40s %-30s %10s", stype, sid, cats, enabled)
+        opslog.data(f"  [{stype:<4}] {sid:<40} {cats:<30} {enabled:>10}")
 
 
 @src_app.command("add")
@@ -297,7 +357,7 @@ def src_add(
     from .blocklist.manage import load_sources, save_sources
 
     if not sys.stdin.isatty() and categories is None:
-        _require_tty("No terminal: pass --categories")
+        _require_tty("No terminal: pass --categories", hint="--categories=NAMES")
 
     guards.require_unrestricted()
     guards.require_root()
@@ -321,7 +381,12 @@ def src_add(
             # Prompt for categories
             opslog.info("Enter categories (comma-separated, e.g. ads,malware,porn):")
             print("  > ", end="", file=sys.stderr)
-            cats_input = input().strip()
+            try:
+                cats_input = input().strip()
+            except EOFError:
+                raise guards.UsageError(
+                    "No categories given (pass --categories)"
+                ) from None
         else:
             cats_input = categories.strip()
         cats = [c.strip().lower() for c in cats_input.split(",") if c.strip()]
@@ -340,35 +405,64 @@ def src_add(
         opslog.info("  Run 'netmgr sources update' to download.")
 
 
-@src_app.command("toggle")
-def src_toggle(
-    source_id: Annotated[str, typer.Argument(help="Source ID to enable/disable")],
-) -> None:
-    """Toggle a source enabled/disabled.
-
-    Example: sudo netmgr sources toggle stevenblack-base
-    """
+def _set_source(source_id: str, *, enabled: bool) -> None:
+    """Set a source's enabled flag; no write when already in that state."""
     import opslog
 
     from .blocklist.manage import load_sources, save_sources
+    from .errors import BlocklistError
 
+    sources = load_sources()
+    for src in sources:
+        if src.get("id") == source_id:
+            if bool(src.get("enabled", False)) == enabled:
+                opslog.info(
+                    "Source already %s: %s",
+                    "enabled" if enabled else "disabled",
+                    source_id,
+                )
+                return
+            src["enabled"] = enabled
+            save_sources(sources)
+            opslog.info(
+                "Source %s: %s", "enabled" if enabled else "disabled", source_id
+            )
+            return
+    raise BlocklistError(f"Source not found: {source_id}")
+
+
+@src_app.command("enable")
+def src_enable(
+    source_id: Annotated[str, typer.Argument(help="Source ID")],
+) -> None:
+    """Enable a source.
+
+    Example: sudo netmgr sources enable stevenblack-base
+    """
     guards.require_unrestricted()
     guards.require_root()
 
-    with held("sources toggle"):
+    with held("sources enable"):
         guards.require_unrestricted()
         guards.require_root()
-        sources = load_sources()
-        for src in sources:
-            if src.get("id") == source_id:
-                current = src.get("enabled", False)
-                src["enabled"] = not current
-                save_sources(sources)
-                state = "enabled" if not current else "disabled"
-                opslog.info("Source %s: %s", state, source_id)
-                return
+        _set_source(source_id, enabled=True)
 
-        opslog.info("Source not found: %s", source_id)
+
+@src_app.command("disable")
+def src_disable(
+    source_id: Annotated[str, typer.Argument(help="Source ID")],
+) -> None:
+    """Disable a source.
+
+    Example: sudo netmgr sources disable stevenblack-base
+    """
+    guards.require_unrestricted()
+    guards.require_root()
+
+    with held("sources disable"):
+        guards.require_unrestricted()
+        guards.require_root()
+        _set_source(source_id, enabled=False)
 
 
 @src_app.command("update")
@@ -381,8 +475,13 @@ def src_update() -> None:
     from .blocklist import generate as _generate
 
     guards.require_unrestricted()
-    _download()
-    _generate()
+    guards.require_root()
+
+    with held("sources update"):
+        guards.require_unrestricted()
+        guards.require_root()
+        _download()
+        _generate()
 
 
 @src_app.command("download")
@@ -394,7 +493,12 @@ def src_download() -> None:
     from .blocklist import download as _download
 
     guards.require_unrestricted()
-    _download()
+    guards.require_root()
+
+    with held("sources download"):
+        guards.require_unrestricted()
+        guards.require_root()
+        _download()
 
 
 # -- exempt subcommands (edit unrestricted; list any mode) --------------------
@@ -406,11 +510,11 @@ def ex_add(
     yes: Annotated[bool, typer.Option("-y", "--yes")] = False,
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
 ) -> None:
-    """Add a wildcard exception (server=/domain/#) (unrestricted only).
+    """Add a wildcard exception (server=/domain/#).
 
     Example: sudo netmgr exempt add example.com
     """
-    if not sys.stdin.isatty() and not yes:
+    if not sys.stdin.isatty() and not yes and not dry_run:
         _require_tty("No terminal: pass --yes")
     guards.require_unrestricted()
     guards.require_root()
@@ -428,11 +532,11 @@ def ex_remove(
     yes: Annotated[bool, typer.Option("-y", "--yes")] = False,
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
 ) -> None:
-    """Remove a wildcard exception (unrestricted only).
+    """Remove a wildcard exception.
 
     Example: sudo netmgr exempt remove example.com
     """
-    if not sys.stdin.isatty() and not yes:
+    if not sys.stdin.isatty() and not yes and not dry_run:
         _require_tty("No terminal: pass --yes")
     guards.require_unrestricted()
     guards.require_root()
@@ -462,6 +566,21 @@ def _version_callback(value: bool | None) -> None:
         raise typer.Exit()
 
 
+def _log_path() -> str:
+    """Root runs log under the data dir; unprivileged runs under XDG state.
+
+    Root must never open a log in a directory the user can rewrite. The repo
+    copy of the data dir still holds the deploy placeholder, so a dev run
+    falls back to the user path instead of a literal placeholder tree.
+    """
+    if os.geteuid() == 0 and os.path.isdir(guards.ARK_DATA):
+        return os.path.join(guards.ARK_DATA, "logs", "netmgr.log")
+    state_home = os.environ.get("XDG_STATE_HOME") or os.path.join(
+        os.path.expanduser("~"), ".local", "state"
+    )
+    return os.path.join(state_home, "logs", "netmgr.log")
+
+
 @app.callback(invoke_without_command=True)
 def main_callback(
     ctx: typer.Context,
@@ -470,7 +589,6 @@ def main_callback(
         bool | None,
         typer.Option(
             "--version",
-            help="Show version and exit",
             callback=_version_callback,
             is_eager=True,
         ),
@@ -480,19 +598,15 @@ def main_callback(
     import opslog
 
     level = "DEBUG" if verbose else "INFO"
-    # file= takes a path string, never True (audit C5) — opslog appends to the
-    # per-service log under ARK_DATA_PATH/logs/
-    # Log to user-writable location — netmgr namespace run is user-space and
-    # cannot write to /opt/ark/logs/ without root. Ark itself runs as root and
-    # keeps logging to ARK_DATA_PATH/logs/.
-    user_log = os.path.expanduser("~/.local/logs/netmgr.log")
+    if ctx.invoked_subcommand in (None, "logs"):
+        if ctx.invoked_subcommand is None:
+            typer.echo(ctx.get_help())
+        return
     opslog.configure(
         "netmgr",
-        file=user_log,
+        file=_log_path(),
         terminal_level=level,
     )
-    if ctx.invoked_subcommand is None:
-        typer.echo(ctx.get_help())
 
 
 # ── namespace subcommands ──────────────────────────────────────────────────────
@@ -504,7 +618,10 @@ def ns_start() -> None:
 
     Example: sudo netmgr namespace start
     """
-    namespace.start()
+    guards.require_root()
+    with held("namespace start"):
+        guards.require_root()
+        namespace.start()
 
 
 @ns_app.command("stop")
@@ -513,7 +630,10 @@ def ns_stop() -> None:
 
     Example: sudo netmgr namespace stop
     """
-    namespace.stop()
+    guards.require_root()
+    with held("namespace stop"):
+        guards.require_root()
+        namespace.stop()
 
 
 @ns_app.command("status")
@@ -537,6 +657,9 @@ def ns_exec(ctx: typer.Context) -> None:
     """Run command in namespace.
 
     Example: sudo netmgr namespace exec opencode
+
+    Options after COMMAND go to it unchanged; `-h/--help` before COMMAND shows
+    this help.
     """
     raise typer.Exit(namespace.exec_cmd(list(ctx.args)))
 
@@ -554,15 +677,9 @@ def ns_run(
     list_grants: Annotated[
         bool, typer.Option("--list", help="Show grants table")
     ] = False,
-    status: Annotated[
-        bool, typer.Option("--status", help="Show mode · service · grants")
-    ] = False,
+    status: Annotated[bool, typer.Option("--status")] = False,
 ) -> None:
     """Run a command in the correct network context for the current mode.
-
-    Service up -> sudo exec inside internet-netns as the invoking user (allowlist-gated, app exit code verbatim).
-    Service down + mode not locked -> runs on the host with a warning.
-    Service down + locked -> TTY prompt, non-TTY error.
 
     Example: netmgr namespace run opencode
     """
@@ -578,7 +695,7 @@ def ns_run(
 def eg_add(
     binary: Annotated[str, typer.Argument(help="Binary name or path to grant")],
 ) -> None:
-    """Grant a binary in the namespace allowlist (unrestricted only).
+    """Grant a binary in the namespace allowlist.
 
     Example: sudo netmgr exec-grant add opencode
     """
@@ -589,7 +706,7 @@ def eg_add(
 def eg_remove(
     binary: Annotated[str, typer.Argument(help="Binary name or path to revoke")],
 ) -> None:
-    """Revoke a binary grant from the namespace allowlist (unrestricted only).
+    """Revoke a binary grant from the namespace allowlist.
 
     Example: sudo netmgr exec-grant remove opencode
     """
@@ -598,11 +715,14 @@ def eg_remove(
 
 @eg_app.command("deploy")
 def eg_deploy() -> None:
-    """Rebuild thin shims + inet (root only).
+    """Rebuild thin shims + inet.
 
     Example: sudo netmgr exec-grant deploy
     """
-    wrappers.deploy()
+    guards.require_root()
+    with held("exec-grant deploy"):
+        guards.require_root()
+        wrappers.deploy()
 
 
 @eg_app.command("list")
@@ -623,7 +743,10 @@ def sys_setup_dns() -> None:
 
     Example: sudo netmgr system setup-dns
     """
-    system.setup_dns()
+    guards.require_root()
+    with held("system setup-dns"):
+        guards.require_root()
+        system.setup_dns()
 
 
 @sys_app.command("setup-podman-dns")
@@ -632,7 +755,10 @@ def sys_setup_podman_dns() -> None:
 
     Example: sudo netmgr system setup-podman-dns
     """
-    system.setup_podman_dns()
+    guards.require_root()
+    with held("system setup-podman-dns"):
+        guards.require_root()
+        system.setup_podman_dns()
 
 
 # ── allowlist subcommands (read any mode; edit gated to unrestricted) ─────────
@@ -640,25 +766,25 @@ def sys_setup_podman_dns() -> None:
 
 @al_app.command("list")
 def al_list(
-    section: Annotated[
-        str | None, typer.Option("--section", "-s", help="Section to list")
-    ] = None,
+    section: Annotated[str | None, typer.Option("--section", "-s")] = None,
 ) -> None:
     """List allowlist domains with per-section headers.
 
-    Example: netmgr allowlist list
+    Example: sudo netmgr allowlist list
     """
+    guards.require_root()
     allowlist.list_sections(section)
 
 
 @al_app.command("search")
 def al_search(
-    pattern: Annotated[str, typer.Argument(help="Pattern to search for")],
+    pattern: Annotated[str, typer.Argument()],
 ) -> None:
     """Search allowlist domains.
 
-    Example: netmgr allowlist search example.com
+    Example: sudo netmgr allowlist search example.com
     """
+    guards.require_root()
     allowlist.search(pattern)
 
 
@@ -667,11 +793,17 @@ def al_add(
     section: Annotated[str, typer.Argument(help="Section (infra/base/session)")],
     domains: Annotated[list[str], typer.Argument(help="Domain(s) to add")],
 ) -> None:
-    """Add domain(s) to an allowlist section (unrestricted only).
+    """Add domain(s) to an allowlist section.
 
     Example: sudo netmgr allowlist add session example.com
     """
-    allowlist.add(section, domains)
+    guards.require_unrestricted()
+    guards.require_root()
+
+    with held("allowlist add"):
+        guards.require_unrestricted()
+        guards.require_root()
+        allowlist.add(section, domains)
 
 
 @al_app.command("remove")
@@ -679,20 +811,36 @@ def al_remove(
     section: Annotated[str, typer.Argument(help="Section (infra/base/session)")],
     domains: Annotated[list[str], typer.Argument(help="Domain(s) to remove")],
 ) -> None:
-    """Remove domain(s) from an allowlist section (unrestricted only).
+    """Remove domain(s) from an allowlist section.
 
     Example: sudo netmgr allowlist remove session example.com
     """
-    allowlist.remove(section, domains)
+    guards.require_unrestricted()
+    guards.require_root()
+
+    with held("allowlist remove"):
+        guards.require_unrestricted()
+        guards.require_root()
+        allowlist.remove(section, domains)
 
 
 @al_app.command("clear-session")
-def al_clear_session() -> None:
-    """Clear the session allowlist (unrestricted only).
+def al_clear_session(
+    yes: Annotated[bool, typer.Option("-y", "--yes")] = False,
+    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+) -> None:
+    """Clear the session allowlist.
 
     Example: sudo netmgr allowlist clear-session
     """
-    allowlist.clear_session()
+    if not sys.stdin.isatty() and not yes and not dry_run:
+        _require_tty("No terminal: pass --yes")
+    guards.require_unrestricted()
+    guards.require_root()
+    with held("allowlist clear-session"):
+        guards.require_unrestricted()
+        guards.require_root()
+        allowlist.clear_session(yes=yes, dry_run=dry_run)
 
 
 # ── standalone commands ────────────────────────────────────────────────────────
@@ -700,7 +848,10 @@ def al_clear_session() -> None:
 
 @app.command()
 def check() -> None:
-    """Verify network prerequisites."""
+    """Verify network prerequisites.
+
+    Example: netmgr check
+    """
     try:
         guards.check_prereqs()
         guards.check_ark_data_dir()
@@ -708,18 +859,20 @@ def check() -> None:
         guards.check_blocklist_dnsmasq()
         typer.echo("All prerequisites met")
     except (guards.NetworkError, guards.PrereqError) as e:
-        typer.echo(f"FAILED: {e}", err=True)
+        typer.echo(f"error: {e}", err=True)
         raise typer.Exit(code=1) from None
 
 
 @app.command("health")
 def health_cmd(
-    mode: Annotated[str | None, typer.Argument(help="Mode to check")] = None,
+    mode: Annotated[str | None, typer.Argument()] = None,
 ) -> None:
-    """Post-apply health checks.
+    """Run post-apply health checks.
 
-    Example: netmgr health
+    Example: sudo netmgr health
     """
+    guards.require_root()
+
     results = health_mod.check_all(mode)
     health_mod.report(results)
     failed = [k for k, v in results.items() if not v]
@@ -729,30 +882,62 @@ def health_cmd(
 
 @app.command("status")
 def status() -> None:
-    """Show current network state."""
+    """Show current network state.
+
+    Example: sudo netmgr status
+    """
+    import opslog
     from mode import read
 
-    typer.echo(f"Mode: {read()}")
-    typer.echo("dnsmasq: {{ .Env.DNSMASQ_LISTEN_ADDR }}:{{ .Env.DNSMASQ_LISTEN_PORT }}")
+    guards.require_root()
+
+    opslog.data(f"Mode: {read()}")
+    opslog.data(
+        "dnsmasq: {{ .Env.DNSMASQ_LISTEN_ADDR }}:{{ .Env.DNSMASQ_LISTEN_PORT }}"
+    )
     c = allowlist.counts()
-    typer.echo("Allowlist:")
+    opslog.data("Allowlist:")
     for name in ("infra", "base", "session"):
-        typer.echo(f"  {name}: {c[name]}")
-    typer.echo(f"  total: {sum(c.values())}")
+        opslog.data(f"  {name}: {c[name]}")
+    opslog.data(f"  total: {sum(c.values())}")
 
     from .blocklist import blocklist_counts as _counts
 
     b = _counts()
-    typer.echo("Blocklist:")
-    typer.echo(f"  custom: {b['custom']:,} domains")
-    typer.echo(f"  upstream: {b['upstream']:,} domains ({b['sources']} sources)")
-    typer.echo(f"  exemptions: {b['exemptions']:,} domains (server=/domain/#)")
-    typer.echo(f"  generated: {b['generated']:,} domains")
+    opslog.data("Blocklist:")
+    opslog.data(f"  custom: {b['custom']:,} domains")
+    opslog.data(f"  upstream: {b['upstream']:,} domains ({b['sources']} sources)")
+    opslog.data(f"  exemptions: {b['exemptions']:,} domains (server=/domain/#)")
+    opslog.data(f"  generated: {b['generated']:,} domains")
+
+
+@app.command()
+def logs() -> None:
+    """Print this privilege level's netmgr log.
+
+    Example: netmgr logs        (user log)
+             sudo netmgr logs   (root log)
+    """
+    path = _log_path()
+    try:
+        with open(path) as f:
+            text = f.read()
+    except FileNotFoundError:
+        typer.echo(f"error: no netmgr log at {path}", err=True)
+        raise typer.Exit(1) from None
+    except PermissionError:
+        typer.echo(
+            f"error: cannot read {path}; re-run: sudo {shlex.join(sys.argv)}",
+            err=True,
+        )
+        raise typer.Exit(1) from None
+    typer.echo(f"# {path}", err=True)
+    typer.echo(text, nl=False)
 
 
 @app.command("validate")
 def validate(
-    mode: Annotated[str, typer.Argument(help="Mode to validate")],
+    mode: Annotated[str, typer.Argument()],
 ) -> None:
     """Validate rendered config files without applying.
 
@@ -763,7 +948,7 @@ def validate(
     errors = firewall.validate(mode)
     if errors:
         for err in errors:
-            typer.echo(f"FAIL: {err}", err=True)
+            typer.echo(f"error: {err}", err=True)
         raise typer.Exit(code=1)
     typer.echo("Config valid")
 
@@ -774,13 +959,31 @@ def deploy_policies_cmd() -> None:
 
     Example: sudo netmgr deploy-policies
     """
-    deploy_policies()
+    guards.require_root()
+    with held("deploy-policies"):
+        guards.require_root()
+        deploy_policies()
 
 
 def main() -> None:
     """CLI entry point — runs the typer app."""
+    from .errors import BlocklistError
+
     try:
         app()
     except MutationLocked as e:
-        typer.echo(f"Error: {e}", err=True)
+        typer.echo(f"error: {e}", err=True)
+        raise SystemExit(1) from None
+    except guards.UsageError as e:
+        typer.echo(f"error: {e}", err=True)
+        raise SystemExit(2) from None
+    except (
+        guards.PrereqError,
+        guards.NetworkError,
+        allowlist.AllowlistError,
+        namespace.NamespaceError,
+        wrappers.WrapperError,
+        BlocklistError,
+    ) as e:
+        typer.echo(f"error: {e}", err=True)
         raise SystemExit(1) from None
