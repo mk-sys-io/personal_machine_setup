@@ -41,6 +41,14 @@ def nft_rule_count() -> int:
     """
     try:
         r = run(["nft", "list", "ruleset"], check=False)
+        if r.returncode != 0:
+            detail = (r.stderr or "").strip().splitlines()
+            opslog.warn(
+                "could not query nftables ruleset: %s",
+                detail[0] if detail else f"exit {r.returncode}",
+            )
+            return -1
+
         # nft list renders the protocol token between the uid and dport
         # ("skuid 1000 udp dport { 53, 853 } drop") — the pattern must include
         # it or the count is always zero. (?:udp|tcp) matches both rules the
@@ -79,15 +87,35 @@ def check_resolv_conf() -> bool:
         return False
 
 
-def _resolve_as(user: str, host: str) -> bool:
+def _resolve_as(user: str, host: str) -> bool | None:
     """Resolve `host` through system DNS as `user` (uses `su -` so we run
-    under their nsswitch/netns context, mirroring verify.sh 135-170)."""
+    under their nsswitch/netns context, mirroring verify.sh 135-170).
+
+    Returns None when the per-user probe cannot be run; False means the probe
+    ran but `host` did not resolve. `check_dns_leak` fails closed on None.
+    """
     try:
+        probe = run(
+            ["su", "-", user, "-c", "command -v getent >/dev/null"],
+            timeout=10,
+            check=False,
+        )
+        if probe.returncode != 0:
+            opslog.warn("could not run getent as %s", user)
+            return None
+
         argv = ["su", "-", user, "-c", f"getent hosts {shlex.quote(host)}"]
         r = run(argv, timeout=10, check=False)
-        return r.returncode == 0
+        if r.returncode == 0:
+            return True
+        if r.returncode == 2 and not r.stderr.strip():
+            # getent: one or more keys could not be found, with no diagnostic.
+            return False
+        opslog.warn("DNS probe as %s could not complete", user)
+        return None
     except (subprocess.SubprocessError, OSError):
-        return False
+        opslog.warn("could not run DNS probe as %s", user)
+        return None
 
 
 def check_dns_leak(mode: str) -> bool:
@@ -95,6 +123,8 @@ def check_dns_leak(mode: str) -> bool:
     # upstream would resolve any domain and locked mode would falsely pass.
     user = os.getenv("SUDO_USER") or os.getenv("USER") or "root"
     reachable = _resolve_as(user, DNS_TEST_DOMAIN)
+    if reachable is None:
+        return False
 
     if mode == "locked":
         return not reachable
@@ -131,12 +161,11 @@ def check_all(mode: str | None = None) -> dict[str, bool]:
 
 
 def report(results: dict[str, bool]) -> None:
-    """Print one PASS/FAIL line per check to stdout + mirror to the file log."""
+    """Emit one PASS/FAIL line per check via data(): stdout plus the file log."""
     for name, passed in results.items():
         status = "PASS" if passed else "FAIL"
         if name == "dns_leak":
             line = f"{name}: {status} ({DNS_TEST_DOMAIN})"
         else:
             line = f"{name}: {status}"
-        print(line)
-        opslog.debug(line)
+        opslog.data(line)

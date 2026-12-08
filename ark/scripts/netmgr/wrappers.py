@@ -12,6 +12,7 @@ Python (parity with the netmgr module pattern).
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -116,7 +117,7 @@ def render_thin(realpath: str) -> str:
     return (
         "#!/usr/bin/env bash\n"
         "# netmgr thin shim\n"
-        f'exec /usr/local/bin/inet "{realpath}" "$@"\n'
+        f'exec /usr/local/bin/inet {shlex.quote(realpath)} "$@"\n'
     )
 
 

@@ -4,6 +4,7 @@ Absorbs the DNS setup from lib/40-system_config.sh (lines 19-48).
 These are install-time operations that configure the host to use
 local dnsmasq and containers to bypass it.
 """
+
 from __future__ import annotations
 
 import socket
@@ -68,7 +69,9 @@ def _ensure_dnsmasq_upstream() -> None:
 
     if Path(dns.DNSMASQ_CONF).is_file():
         return
-    opslog.info("%s missing — writing unrestricted upstream config first", dns.DNSMASQ_CONF)
+    opslog.info(
+        "%s missing — writing unrestricted upstream config first", dns.DNSMASQ_CONF
+    )
     dns.configure("unrestricted")
 
 
@@ -109,9 +112,13 @@ def _probe_loopback(timeout: float = 5.0) -> bool:
     """
     txid = 0x5A17
     header = struct.pack(">HHHHHH", txid, 0x0100, 1, 0, 0, 0)
-    qname = b"".join(
-        bytes([len(label)]) + label.encode("ascii") for label in PROBE_HOST.split(".")
-    ) + b"\x00"
+    qname = (
+        b"".join(
+            bytes([len(label)]) + label.encode("ascii")
+            for label in PROBE_HOST.split(".")
+        )
+        + b"\x00"
+    )
     question = qname + struct.pack(">HH", 1, 1)  # type A, class IN
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.settimeout(timeout)

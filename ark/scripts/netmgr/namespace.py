@@ -24,7 +24,7 @@ from ark.lock import held
 from pyroute2 import IPRoute, NetlinkError, NetNS, netns
 
 from . import wrappers
-from .guards import require_root, require_unrestricted
+from .guards import UsageError, require_root, require_unrestricted
 
 # Gomplate-templated constants
 NETNS_NAME = "{{ .Env.NETNS_NAME }}"
@@ -88,7 +88,10 @@ def stop() -> None:
         netns.remove(NETNS_NAME)
         opslog.info("namespace %s stopped", NETNS_NAME)
     except OSError as e:
-        opslog.warn("failed to stop namespace: %s", e)
+        if NETNS_NAME not in netns.listnetns():
+            opslog.info("namespace %s already stopped", NETNS_NAME)
+            return
+        raise NamespaceError(f"failed to stop namespace: {e}") from e
 
 
 def status() -> dict:
@@ -157,7 +160,7 @@ def run_cmd(
     mode = _current_mode()
     if mode != "locked":
         sys.stderr.write(
-            "Warning: internet-netns service is not running — running "
+            "warning: internet-netns service is not running — running "
             "without network namespace\n"
         )
         return subprocess.run(cmd, check=False).returncode
@@ -166,18 +169,21 @@ def run_cmd(
     #    wrapper: interactive prompt, non-interactive abort)
     if sys.stdin.isatty():
         sys.stderr.write(
-            "Warning: internet-netns service is not running (locked mode)\n"
+            "warning: internet-netns service is not running (locked mode)\n"
         )
         sys.stderr.write(
             "opencode will run without network namespace (internet access blocked)\n"
         )
         sys.stderr.write("Continue without namespace? [y/N]: ")
-        answer = input()
-        if answer.strip().lower().startswith("y"):
+        try:
+            answer = input()
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() in ("y", "yes"):
             return subprocess.run(cmd, check=False).returncode
         raise NamespaceError("aborted — namespace required in locked mode")
 
-    raise NamespaceError(
+    raise UsageError(
         "internet-netns service is not running (locked mode)\n"
         "Start the namespace: sudo systemctl start internet-netns"
     )
@@ -187,7 +193,7 @@ def list_grants() -> None:
     """Print the grants table (shim path for thin grants)."""
     grants = wrappers.read_grants()
     if not grants:
-        print("No grants configured")
+        opslog.data("No grants configured")
         return
     header = ("Grant", "Ergonomics", "Realpath", "Status")
     rows: list[tuple[str, str, str, str]] = []
@@ -197,9 +203,9 @@ def list_grants() -> None:
         status = "MISSING" if g.missing else ""
         rows.append((name, ergo, g.realpath, status))
     widths = [max(len(row[i]) for row in rows + [header]) for i in range(len(header))]
-    print("  ".join(col.ljust(widths[i]) for i, col in enumerate(header)))
+    opslog.data("  ".join(col.ljust(widths[i]) for i, col in enumerate(header)))
     for row in rows:
-        print("  ".join(col.ljust(widths[i]) for i, col in enumerate(row)))
+        opslog.data("  ".join(col.ljust(widths[i]) for i, col in enumerate(row)))
 
 
 def _probe_user_bin(name: str, *, resolve: bool) -> str | None:
@@ -223,7 +229,9 @@ def _probe_user_bin(name: str, *, resolve: bool) -> str | None:
         "bash",
         "-i",
         "-c",
-        f"{probe} {name}",
+        f'{probe} "$1"',
+        "_",
+        name,
     ]
     try:
         r = subprocess.run(argv, capture_output=True, text=True, timeout=15)
@@ -252,10 +260,10 @@ def _warn_path_shadow(name: str) -> None:
     """Report-only PATH check for a thin grant after `add`."""
     winner = _probe_user_bin(name, resolve=False)
     if winner is None or winner == f"{wrappers.SHIM_DIR}/{name}":
-        print("PATH check: shim wins — no edit needed")
+        opslog.info("PATH check: shim wins — no edit needed")
         return
     shadow_dir = os.path.dirname(winner)
-    print(
+    opslog.warn(
         f"⚠ PATH shadow: {name} resolves to {winner} before the /usr/local/bin shim.\n"
         f"  {winner} lives in {shadow_dir}, exported by an rcfile (e.g. ~/.bashrc,\n"
         f"  ~/.profile, ~/.cargo/env, ~/.local/bin/env). To route {name} through the\n"
@@ -300,7 +308,7 @@ def add_grant(binary: str) -> None:
         _write_allowlist(lines)
         wrappers.deploy()
         opslog.info("Granted: %s", _fmt_grant(realpath))
-        print("Sync to etc/ark/netns-exec-allowlist.txt: " + _fmt_grant(realpath))
+        opslog.info("Sync to etc/ark/netns-exec-allowlist.txt: " + _fmt_grant(realpath))
         _warn_path_shadow(os.path.basename(realpath))
 
 
@@ -354,12 +362,14 @@ def _show_status() -> None:
     )
     grants = wrappers.read_grants()
     names = [os.path.basename(g.realpath) for g in grants]
-    print(f"Mode: {mode}")
-    print(f"Service: {NETNS_NAME} ({'running' if service_running else 'stopped'})")
+    opslog.data(f"Mode: {mode}")
+    opslog.data(
+        f"Service: {NETNS_NAME} ({'running' if service_running else 'stopped'})"
+    )
     summary = f"Grants: {len(grants)}"
     if names:
         summary += f" ({', '.join(names)})"
-    print(summary)
+    opslog.data(summary)
 
 
 def _fmt_grant(realpath: str) -> str:
