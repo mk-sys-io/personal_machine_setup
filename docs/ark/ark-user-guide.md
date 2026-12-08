@@ -334,15 +334,21 @@ Headwind MDM (`hmdm` database, `users`, admin login `admin`):
 
 ## netmgr — networking ergonomics
 
-`inet` granted apps are executed with your user identity. `netmgr` is aliased to `sudo /usr/local/bin/netmgr`
-(the same pattern as the `ark` alias), so the admin commands below work as
-`netmgr <cmd>`; the longhand `sudo /usr/local/bin/netmgr <cmd>` form still
-works. Privilege is **not** blanket NOPASSWD for every verb; sudoers grants
-specific verbs (`netmgr namespace exec`, `exec-grant`, `allowlist
-list/search`, `status`, `search`, …) and netmgr enforces mode + the command
+`inet` granted apps are executed with your user identity. There is no
+`netmgr` shell alias: run `netmgr <cmd>` directly, and prefix the privileged
+verbs with `sudo` (e.g. `sudo netmgr status`). Privilege is **not** blanket
+NOPASSWD for every verb; sudoers grants only read-only verbs (`namespace
+exec`, `namespace status`, `exec-grant list`, `allowlist list/search`,
+`lookup`, `search`, `status`, `stats`, `health`, `verify`, `check`, `sources
+list`, `exempt list`, `logs`) and netmgr enforces mode + the command
 allowlist internally. See `etc/ark/sudoers.d/`. Sudoers `env_keep` preserves
 `XDG_RUNTIME_DIR`, `WAYLAND_DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`,
-`SSH_AUTH_SOCK`. Fixed log: `~/.local/logs/netmgr.log`. No separate logs flag.
+`SSH_AUTH_SOCK`.
+
+Logs are chosen by privilege: root-run commands write
+`$ARK_DATA_PATH/logs/netmgr.log` (root:root `0640`); unprivileged runs write
+`$XDG_STATE_HOME/logs/netmgr.log` (default `~/.local/state/logs/`). Root
+never writes into a user-writable directory.
 
 ### The internet namespace — the sanctioned bypass
 
@@ -427,13 +433,15 @@ root). Edits go to repo copies under `etc/ark/domains/focused/`, sync to
 live, regenerate `blocklist.dnsmasq.conf`. **Not every mutation supports
 `-y/--yes`, `--dry-run`, or `.bak`:**
 
-- `block` / `unblock` / `remove` / `add`: `-y/--yes`, `--dry-run`.
+- `block` / `unblock` / `remove` / `add` / `purge`: `-y/--yes`, `--dry-run`.
 - `exempt add` / `exempt remove`: `-y/--yes`, `--dry-run`.
-- `purge`: `-y/--yes`.
-- `sources add`: `--categories`; `sources update` / `toggle`: no such flags.
+- `sources add`: `--categories`; `sources update` / `download` / `enable` /
+  `disable`: no such flags.
 - affected repo files snapshot to `<name>.bak` before writing (not on
   `--dry-run`; not for `sources`).
 - non-TTY callers need `-y/--yes` (or `--categories`, etc.) or are refused.
+- `purge` on non-TTY needs targets or `--all`; actual removal also needs
+  `-y/--yes`. `--dry-run` waives only confirmation, not target selection.
 - no blanket `-y/--dry-run` + `.bak` on every mutation.
 
 - `netmgr block <domain>` or `--group "<name>"` — block a domain or a
@@ -447,11 +455,15 @@ live, regenerate `blocklist.dnsmasq.conf`. **Not every mutation supports
   whole group from the custom list + add to exclude.
 - `netmgr add <domain>... [--group "<name>"] [--file <path>]` — add domains
   to the custom list (prompts for group banner; `--file` bulk imports).
+- `netmgr purge [<targets...> | --all] [--dry-run] [-y/--yes]` — remove
+  downloaded upstream source(s); without targets or `--all`, interactive
+  selection requires a TTY.
 - `netmgr exempt add <domain>` / `exempt remove <domain>` / `exempt list` —
   manage `server=/domain/#` overrides unblocking subdomains from a parent
   wildcard.
-- `netmgr sources list` / `add <url>` / `toggle <id>` / `update` — manage
-  upstream sources in `sources.json` (`update` re-downloads enabled +
+- `netmgr sources list` / `add <url>` / `enable <id>` / `disable <id>` /
+  `download` / `update` — manage upstream sources in `sources.json`
+  (`enable`/`disable` are idempotent; `update` re-downloads enabled +
   regenerates).
 
 ### `netmgr lookup <domain>`
@@ -477,8 +489,9 @@ Regex search across all blocklists (root-owned files; the sudoers NOPASSWD
 ### `netmgr allowlist`
 
 - `netmgr allowlist list [--section <infra|base|session>]` — list allowlist
-  domains (any mode)
-- `netmgr allowlist search <pattern>` — search allowlist domains
+  domains (any mode; root required)
+- `netmgr allowlist search <pattern>` — search allowlist domains (root
+  required)
 
 ### `netmgr exec-grant add|remove|deploy|list`
 
@@ -501,14 +514,29 @@ Manage the namespace allowlist (`add`/`remove` are `unrestricted` + root;
   `ark disable` does not deploy; only needed manually after hand-editing
   the allowlist seed.
 
+### `netmgr stats`
+
+Per-file domain counts. Requires root.
+
 ### `netmgr status`
 
 Current mode, dnsmasq endpoint, allowlist counts (`infra`/`base`/`session`)
-and blocklist counts (custom / upstream / exemptions / generated).
+and blocklist counts (custom / upstream / exemptions / generated). Requires
+root.
 
 ### `netmgr health`
 
 One PASS/FAIL line per check on **stdout**; exit 1 if any check fails.
+Requires root. A check that cannot run reports `FAIL` with a warning; it never
+reports `PASS` for an unknown result.
+
+### `netmgr logs`
+
+Print the log for the current privilege level: `netmgr logs` prints the
+unprivileged log; `sudo netmgr logs` prints the root-run log under
+`$ARK_DATA_PATH/logs/`. Read-only: takes no lock, never writes, and starts
+no opslog session (configuring opslog there would truncate the file being
+read). The path goes to stderr and the contents to stdout, so it pipes.
 
 ---
 
@@ -535,7 +563,8 @@ check fails); `2` typer usage + `_require_tty` / `_require_target`
 non-TTY / missing-target refusal; app exit codes **verbatim** for
 `netmgr namespace exec` / `inet`; launch failure → traceback + `1`;
 `netmgr health` one line per check on stdout. `netmgr` requires root for
-mutators (`require_root`); reads vary.
+mutators (`require_root`); `stats`, `allowlist list` / `allowlist search`,
+`status`, and `health` require root; other reads vary.
 
 ### Streams
 

@@ -45,7 +45,7 @@ outside the tool's tier is not a finding.
 | Check | Tier | Expected |
 | --- | --- | --- |
 | `--help`/`--version` on a root-only tool (run) | I S P | exit 0, stdout; the privilege check runs after parsing, in the handler |
-| declares elevation | I S P | `(sudo)` in the subcommand's one-line help, or one top-level line when it applies to all but a named exception; never in the synopsis; examples show what the user types (no `sudo` prefix if the tool escalates itself) |
+| declares elevation | I S P | purely informational commands reading no protected state require no elevation; read-only does not imply unprivileged; `(sudo)` in the subcommand's one-line help, or one top-level line when it applies to all but a named exception; never in the synopsis; examples show what the user types (no `sudo` prefix if the tool escalates itself) |
 | missing privilege (run) | I S P | exit 1, stderr, exact re-run line with `sudo`; not 2 |
 | password / no tty (self-escalating) | I S P | the tool never reads it: plain `sudo` (tty) or `sudo -n` (fails fast, prints the re-run line); never `-S`, argv, or env |
 | root-written artifacts | I S P | `chown SUDO_UID:SUDO_GID`; resolve user paths before escalating |
