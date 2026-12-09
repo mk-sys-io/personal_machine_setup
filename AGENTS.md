@@ -19,6 +19,10 @@
 | Why / parked | `docs/adr/README.md`, `docs/backlog/backlog.md` |
 | Agent harness / modes / feedback | `docs/harness-design.md` |
 
+## Repo-local skills
+
+- Headwind MDM: `.opencode/skills/headwind-mdm/` — loaded only in this repo.
+
 ## Session-start
 
 - `git status --short` + `git log --oneline -5` — what changed, where you are.
