@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NoReturn
 
 import opslog
 
@@ -41,6 +42,19 @@ class ArkError(RuntimeError):
     listing, tombstone write) surfaces as a clean `Error: ...` in every
     caller instead of a traceback.
     """
+
+
+def fail_session(label: str, message: str, *, hint: str | None = None) -> NoReturn:
+    """Log one failure record, close the session, exit 1.
+
+    ``sys.exit(str)`` makes CPython print the string again at interpreter
+    shutdown, after the END marker; the message is already in opslog.
+    """
+    if hint:
+        message = f"{message}\n  {hint}"
+    opslog.error(message)
+    opslog.end_session(label, "FAILED")
+    sys.exit(1)
 
 
 # ── Sudo gate helpers ─────────────────────────────────────────────────────────

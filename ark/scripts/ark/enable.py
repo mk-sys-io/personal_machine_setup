@@ -29,6 +29,7 @@ from ark import (
     android_lock,
     append_journal,
     close_gate,
+    fail_session,
     headwind,
     postgres,
     preflight,
@@ -193,25 +194,21 @@ def cmd_enable() -> None:
     try:
         _run_enable()
     except ArkError as e:
-        opslog.error(str(e))
-        opslog.end_session("enable", "FAILED")
-        sys.exit(f"Error: {e}")
+        fail_session("enable", str(e))
     except mode.ModeError as e:
-        opslog.error(str(e))
-        opslog.end_session("enable", "FAILED")
-        sys.exit(f"Error: {e}")
+        fail_session("enable", str(e))
     except (
         netmgr.guards.PrereqError,
         netmgr.guards.NetworkError,
         abort.AbortError,
     ) as e:
-        opslog.error(str(e))
-        opslog.end_session("enable", "FAILED")
-        sys.exit(f"Error: {e}")
+        fail_session("enable", str(e))
     except immutable_lib.ImmutableError as e:
-        opslog.error(str(e))
-        opslog.end_session("enable", "FAILED")
-        sys.exit(f"Error: {e}\n  Run: ark abort to roll back (gate still armed)")
+        fail_session(
+            "enable",
+            str(e),
+            hint="Run: ark abort to roll back (gate still armed)",
+        )
     except KeyboardInterrupt:
         opslog.end_session("enable", "CANCELLED")
         print("\nCancelled.", file=sys.stderr)
@@ -249,8 +246,13 @@ def _run_enable() -> None:
     opslog.ok("no VPN artifacts detected")
     netmgr.guards.audit_active_tunnels()
     opslog.ok("no active tunnel interfaces")
-    netmgr.guards.audit_package_manifest_drift()
-    opslog.ok("no package drift since last baseline")
+    exempted_rollover = netmgr.guards.audit_package_manifest_drift()
+    if exempted_rollover:
+        opslog.warn(
+            "kernel rollover exempted from drift gate: " + ", ".join(exempted_rollover)
+        )
+    else:
+        opslog.ok("no package drift since last baseline")
     netmgr.guards.capture_package_baseline()
     opslog.ok("package baseline captured")
     _gate_battery()

@@ -27,6 +27,7 @@ from ark import (
     adduser_sudo,
     android_lock,
     close_gate,
+    fail_session,
     headwind,
     reboot_with_countdown,
 )
@@ -251,25 +252,19 @@ def cmd_disable() -> None:
     try:
         _run_disable()
     except ArkError as e:
-        opslog.error(str(e))
-        opslog.end_session("disable", "FAILED")
-        sys.exit(f"Error: {e}")
+        fail_session("disable", str(e))
     except mode.ModeError as e:
-        opslog.error(str(e))
-        opslog.end_session("disable", "FAILED")
-        sys.exit(f"Error: {e}")
+        fail_session("disable", str(e))
     except (netmgr.guards.PrereqError, netmgr.guards.NetworkError) as e:
-        opslog.error(str(e))
-        opslog.end_session("disable", "FAILED")
-        sys.exit(f"Error: {e}")
+        fail_session("disable", str(e))
     except immutable_lib.ImmutableError as e:
-        opslog.error(str(e))
-        opslog.end_session("disable", "FAILED")
-        sys.exit(f"Error: {e}\n  Re-run: ark disable (repair re-applies the flag)")
+        fail_session(
+            "disable",
+            str(e),
+            hint="Re-run: ark disable (repair re-applies the flag)",
+        )
     except (OSError, subprocess.SubprocessError) as e:
-        opslog.error(str(e))
-        opslog.end_session("disable", "FAILED")
-        sys.exit(f"Error: {e}")
+        fail_session("disable", str(e))
     except KeyboardInterrupt:
         opslog.end_session("disable", "CANCELLED")
         print("\nCancelled.", file=sys.stderr)

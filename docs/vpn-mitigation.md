@@ -120,7 +120,8 @@ Layer 2 to catch any dpkg state change, not just known-bad packages.
 **How it works:** A snapshot of the installed package list is captured at
 both enable and disable time. On the next enable, the current package list
 is compared against the baseline. Any added package triggers a
-`PrereqError` — fail-closed, same UX as the VPN artifact gate.
+`PrereqError` — fail-closed, same UX as the VPN artifact gate — except a
+versioned-kernel rollover (below).
 
 The baseline is stored at `$ARK_DATA_PATH/baselines/installed-packages.txt`
 (a sorted list, one package per line). It is overwritten atomically on each
@@ -129,7 +130,23 @@ capture — only the latest snapshot matters.
 **Behavior:**
 
 - Drift check runs **before** baseline capture — detect first, then snapshot
-- `PrereqError` lists each added package with `sudo apt purge <pkg>` remediation
+- `PrereqError` lists each added non-kernel package and directs review of
+  `/var/log/apt/history.log` — remove the addition, or recapture the
+  baseline if legitimate. It never suggests purging the running kernel
+- **Kernel rollover exemption:** versioned kernel packages
+  (`linux-image-<ver>-<arch>`, `linux-headers-<ver>-…`,
+  `linux-kbuild-<ver>`, `linux-modules-<ver>-…`) change name on every
+  metapackage upgrade, so a name-only diff cannot distinguish a rollover
+  from a smuggled install. When the same kernel family already exists in
+  the baseline, new versions of that family are exempted, logged at
+  enable time (`kernel rollover exempted from drift gate: …`), and folded
+  into the recaptured baseline. First introduction of a kernel family is
+  not exempted
+- There is **no prompt or accept path in `ark enable`** — enable stays
+  fail-closed. Legitimate non-kernel drift is cleared by a separate,
+  deliberate step before re-running enable: review
+  `/var/log/apt/history.log`, then recapture with
+  `sudo python3 -c 'import sys; sys.path.insert(0, "/opt/ark/scripts"); import netmgr.guards; netmgr.guards.capture_package_baseline()'`
 - Baseline captured at both enable and disable — next enable starts clean
 
 ---
@@ -293,7 +310,8 @@ After enabling, verify each layer:
    - Brave: `chrome://policy` — verify `DnsOverHttpsMode: off`, `DownloadRestrictions: 1`
 3. **Enable-Time Gate (L2):**
    - VPN artifacts: install `wireguard-tools`, then run `ark enable` — should refuse with remediation instructions
-   - Package drift: `ark disable` → `sudo apt install sl` → `ark enable` → should refuse listing `sl`
+   - Package drift: `ark disable` → `sudo apt install sl` → `ark enable` → should refuse listing `sl`, with no prompt
+   - Kernel rollover: `sudo apt upgrade` installing a new `linux-image-<ver>-<arch>` → `ark enable` logs `kernel rollover exempted from drift gate: …` and proceeds
 4. **Interface Block (L3):**
    - Enable-time gate: `ip tuntap add mode tap test0` → `ark enable` should refuse
    - nftables block: after enable, `nft list ruleset` should show tun/tap/wg drop rules

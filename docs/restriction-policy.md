@@ -154,8 +154,10 @@ maintenance. In `focused`/`locked` it requires timelock cask credentials;
 in `unrestricted` it runs through ordinary sudo membership. Both are
 recoverable and both leave evidence in the user's own review ritual — and
 the added-package case is caught mechanically: `ark enable` refuses to arm
-if the package manifest grew since the last baseline
-(`ark/scripts/netmgr/guards.py:256-299`).
+if the package manifest grew since the last baseline (a versioned-kernel
+rollover of a family already in the baseline is exempted and logged; see
+`docs/vpn-mitigation.md`, Package Drift Detection)
+(`ark/scripts/netmgr/guards.py:306-393`).
 
 ### Why Flatpak, Snap, and Nix Are Blocked
 

@@ -37,6 +37,7 @@ from ark import (
     ArkError,
     _canonical,
     _snapshots_with_prefix,
+    fail_session,
     parse_list,
     postgres,
     read_tombstone,
@@ -397,15 +398,9 @@ def run(args: argparse.Namespace) -> int:
         opslog.set_step("Restore")
         restore(state["snapshot_id"])
     except ArkError as e:
-        opslog.error(str(e))
-        opslog.end_session("abort", "FAILED")
-        print(f"Error: {e}", file=sys.stderr)
-        return 1
+        fail_session("abort", str(e))
     except immutable_lib.ImmutableError as e:
-        opslog.error(f"restore prep failed: {e}")
-        opslog.end_session("abort", "FAILED")
-        print(f"Error: {e}", file=sys.stderr)
-        return 1
+        fail_session("abort", f"restore prep failed: {e}")
     except KeyboardInterrupt:
         opslog.end_session("abort", "CANCELLED")
         print("\nCancelled.", file=sys.stderr)

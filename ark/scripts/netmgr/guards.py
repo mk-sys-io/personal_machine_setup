@@ -284,7 +284,12 @@ def audit_active_tunnels() -> None:
         )
         if result.returncode == 0 and result.stdout.strip() not in ("", "[]"):
             for link in json.loads(result.stdout):
-                name = link.get("ifname", "wg?")
+                # iproute2 emits one empty object per dumped link when a
+                # `type` filter matches nothing and the kind is not
+                # registered (e.g. wireguard module not loaded).
+                name = link.get("ifname")
+                if not name:
+                    continue
                 found.append(f"interface: {name} (wireguard)")
     except (subprocess.SubprocessError, FileNotFoundError, ValueError):
         pass
@@ -325,10 +330,31 @@ def capture_package_baseline() -> None:
         pass
 
 
-def audit_package_manifest_drift() -> None:
-    """Gate: refuse ark enable if any package was added since last baseline."""
+# Versioned kernel packages change name on every metapackage upgrade
+# (linux-image-<ver>-<arch>), so a name-only diff cannot distinguish a
+# rollover from a smuggled install. A rollover is exempted only when the
+# same family already exists in the baseline; the caller logs the
+# exempted list as evidence.
+_KERNEL_ROLLOVER_RE = re.compile(
+    r"^(linux-(?:image|headers|kbuild|modules(?:-extra)?)(?:-unsigned)?)"
+    r"-[0-9]+\.[0-9]+\.[0-9]+(?=[-+~]|$)"
+)
+
+
+def _kernel_family(name: str) -> str | None:
+    match = _KERNEL_ROLLOVER_RE.match(name)
+    return match.group(1) if match else None
+
+
+def audit_package_manifest_drift() -> list[str]:
+    """Gate: refuse ark enable if any non-kernel package was added.
+
+    Returns the versioned-kernel rollover packages exempted from the
+    gate (same kernel family already present in the baseline) so the
+    caller can log them; any other addition raises PrereqError.
+    """
     if not _BASELINE_PKG_FILE.is_file():
-        return
+        return []
     try:
         baseline = set(_BASELINE_PKG_FILE.read_text().splitlines())
         result = subprocess.run(
@@ -339,14 +365,32 @@ def audit_package_manifest_drift() -> None:
         )
         current = set(result.stdout.splitlines())
     except (subprocess.SubprocessError, FileNotFoundError, OSError):
-        return
+        return []
     added = sorted(current - baseline)
-    if added:
-        remediation = "\n".join(f"  sudo apt purge {p}" for p in added)
-        raise PrereqError(
+    baseline_families = {
+        family for pkg in baseline if (family := _kernel_family(pkg)) is not None
+    }
+    exempted = [
+        pkg
+        for pkg in added
+        if (family := _kernel_family(pkg)) is not None and family in baseline_families
+    ]
+    exempted_set = set(exempted)
+    remaining = [pkg for pkg in added if pkg not in exempted_set]
+    if remaining:
+        remediation = "\n".join(f"  {pkg}" for pkg in remaining)
+        message = (
             f"package drift detected — packages installed since last baseline:\n"
-            f"{remediation}"
+            f"{remediation}\n"
+            f"  Review each addition in /var/log/apt/history.log; remove it, "
+            f"or recapture the baseline if legitimate.\n"
+            f"  Do not purge the running kernel (see: uname -r)"
         )
+        if exempted:
+            rollover = "\n".join(f"  {pkg}" for pkg in exempted)
+            message += f"\nkernel rollover exempted:\n{rollover}"
+        raise PrereqError(message)
+    return exempted
 
 
 def _count_domains(path: Path) -> int:
