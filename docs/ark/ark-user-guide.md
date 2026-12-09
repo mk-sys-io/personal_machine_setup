@@ -44,15 +44,19 @@ Ordered pipeline (`ark/scripts/ark/enable.py`):
 5. **Snapshot** — Timeshift snapshot `ark-N`; write `enable.json`; journal
    `armed`.
 6. **Restart PostgreSQL** + verify; prune `ark-*` snapshots beyond retention.
-7. **Headwind admin** — generate admin password,
+7. **Headwind admin + cask** — generate admin password,
    `headwind.set_admin_password` + verify; then
    `cask_credentials(..., admin_password=...)` (root password randomized +
    TLE-casked; `mdm_admin_password` recorded; see
-   `### Headwind admin credential`).
-8. **ADB host lock** — `android_lock.lock(user)`.
-9. **Network lockdown** — `dns.configure("focused")`,
-   `firewall.apply("focused")`, `wrappers.deploy()`.
-10. **Browser policies** — `netmgr.policies.deploy()`.
+   `### Headwind admin credential`). The cask ends at metadata;
+   user-trace cleanup is deferred to step 10 and is best-effort.
+8. **Network lockdown** — dnsmasq focused (`dns.configure("focused")`),
+   nftables focused (`firewall.apply("focused")`), `wrappers.deploy()`.
+9. **Browser policies** — policies + bookmarks:
+   `netmgr.policies.deploy()` (policy templates + managed bookmarks).
+10. **ADB host lock + user-trace cleanup** — `android_lock.lock(user)`;
+    then `lib.wipe_user_traces()` (clipboard, shell history, browser
+    cache/cookies/history) — warn-only, running after the ADB lock.
 11. **Mode write** — `mode.write("focused")` + readback verify.
 12. **Sudo removal** — `deluser_sudo()`.
 13. **Close gate** — `close_gate("enable-ok", snapshot_id)`
@@ -308,8 +312,9 @@ goes through `ark disable`. The nuance: "never decrypted" is not literally
 - `ark status` reads `metadata.json` only; it never decrypts `system.cask`.
 
 Credentials casked at enable: `root_password` (randomized root password)
-and `mdm_admin_password`, TLE-locked. Recovery = `ark disable` (root
-password reset + sudo restore + network transition).
+and `mdm_admin_password`, TLE-locked. User-trace cleanup is a separate
+deferred step (step 10), not part of the cask. Recovery = `ark disable`
+(root password reset + sudo restore + network transition).
 
 ### Headwind admin credential
 

@@ -336,8 +336,9 @@ def cask_credentials_file(
     before_encrypt: Callable[[], None] | None = None,
 ) -> None:
     """Cask credentials: prepare plaintext -> validate -> encrypt -> shred ->
-    cleanup -> metadata. No prompts inside; the optional hook is what writes
-    the plaintext, so it must run before encryption reads it."""
+    metadata. No prompts inside; the optional hook is what writes the
+    plaintext, so it must run before encryption reads it. User-trace cleanup
+    is deferred to `wipe_user_traces()`."""
     opslog.set_step("Cask credentials")
     ensure_cask_dirs()
     try:
@@ -355,11 +356,23 @@ def cask_credentials_file(
             opslog.warn(f"could not shred plaintext after failure: {e}")
         raise
     shred_file(cred_path)
-    clear_clipboard(purge=True)
-    wipe_history()
-    clear_browser_data()
     store_cask_metadata(duration)
     opslog.ok("Credentials casked")
+
+
+def wipe_user_traces() -> None:
+    """Best-effort clipboard, shell-history, and browser-data cleanup.
+
+    Deferred out of cask_credentials_file so a crash before this step leaves
+    the machine unrestricted with sudo present. Never raises: the helpers log
+    their own warnings.
+    """
+    try:
+        clear_clipboard(purge=True)
+        wipe_history()
+        clear_browser_data()
+    except Exception as e:  # best-effort; cleanup must not abort enable
+        opslog.warn(f"user trace cleanup failed: {e}")
 
 
 # ── File sanitization ────────────────────────────────────────────────────────

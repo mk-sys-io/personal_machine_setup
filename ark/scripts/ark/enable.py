@@ -275,21 +275,26 @@ def _run_enable() -> None:
     print("\n  Enable Focus Mode\n", file=sys.stderr)
     print("  State: unrestricted -> focused\n", file=sys.stderr)
     print("  This will:", file=sys.stderr)
-    print(f"    - Remove sudo access for {user}", file=sys.stderr)
-    print("    - Deploy browser policies (Chrome)", file=sys.stderr)
-    print("    - Deploy bookmarks", file=sys.stderr)
+    print("    - Quiesce PostgreSQL and create the rollback snapshot", file=sys.stderr)
+    print("    - Randomize the Headwind admin password", file=sys.stderr)
+    print(
+        "    - Randomize the root password and cask both credentials with TLE",
+        file=sys.stderr,
+    )
     print("    - Configure dnsmasq allowlist (focused)", file=sys.stderr)
     print("    - Apply nftables firewall rules (focused)", file=sys.stderr)
-    print("    - Randomize the Headwind admin password", file=sys.stderr)
-    print("    - Lock host-side ADB access", file=sys.stderr)
-    print("    - Quiesce PostgreSQL for the snapshot", file=sys.stderr)
-    print("    - Cask system credentials with TLE", file=sys.stderr)
     print(
         f"    - Blocklist: {counts['custom']} custom, "
         f"{counts['upstream']} upstream ({counts['sources']} sources), "
         f"{counts['exemptions']} exemptions",
         file=sys.stderr,
     )
+    print("    - Deploy browser policies (Chrome)", file=sys.stderr)
+    print("    - Deploy bookmarks", file=sys.stderr)
+    print("    - Lock host-side ADB access", file=sys.stderr)
+    print("    - Wipe clipboard, shell history, and browser data", file=sys.stderr)
+    print("    - Write focused mode", file=sys.stderr)
+    print(f"    - Remove sudo access for {user}", file=sys.stderr)
     print("    - Reboot\n", file=sys.stderr)
     opslog.warn(
         "After enabling, blocklist sources cannot be modified "
@@ -390,22 +395,12 @@ def _run_enable() -> None:
             f"cask failed ({e})\n  Run: ark abort to roll back (gate still armed)"
         ) from None
 
-    # ── Phase 6 — ADB host lock ───────────────────────────────────────────────
-    opslog.set_step("ADB host lock")
-    try:
-        android_lock.lock(user)
-    except android_lock.AndroidLockError as e:
-        raise _EnableError(
-            f"{e}\n  Run: ark abort to roll back (gate still armed)"
-        ) from None
-    opslog.ok("ADB host lock verified")
-
-    # ── Phase 7 — Network lockdown ────────────────────────────────────────────
+    # ── Phase 6 — Network lockdown ────────────────────────────────────────────
     opslog.set_step("Network lockdown")
     try:
         netmgr.dns.configure("focused")
         netmgr.firewall.apply("focused")
-        # Rebuild shims + inet before sudo removal (plan §5 — deploy is ungated)
+        # Rebuild shims + inet while mode is still unrestricted (deploy requires it)
         netmgr.wrappers.deploy()
     except (
         subprocess.SubprocessError,
@@ -426,6 +421,19 @@ def _run_enable() -> None:
             f"browser policy deployment failed ({e})\n"
             "  Run: ark abort to roll back (gate still armed)"
         ) from None
+
+    # ── Phase 7 — ADB host lock + user trace cleanup ──────────────────────────
+    opslog.set_step("ADB host lock")
+    try:
+        android_lock.lock(user)
+    except android_lock.AndroidLockError as e:
+        raise _EnableError(
+            f"{e}\n  Run: ark abort to roll back (gate still armed)"
+        ) from None
+    opslog.ok("ADB host lock verified")
+
+    opslog.set_step("User trace cleanup")
+    lib.wipe_user_traces()
 
     opslog.set_step("Mode write")
     try:

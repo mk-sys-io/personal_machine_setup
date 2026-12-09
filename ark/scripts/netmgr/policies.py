@@ -17,12 +17,12 @@ ARK_DATA = "{{ .Env.ARK_DATA_PATH }}"
 # `managed_bookmarks` controls whether bookmarks are generated for the browser.
 # `bookmarks_format` is how they're written: "separate" (Chromium -> a
 # bookmarks.json next to the policy).
-# `profile_dir`/`cache_dir` are HOME-relative base dirs used by cask cleanup;
-# `profile_glob` is the profile subdir pattern (Chromium uses a fixed
-# "Default").
-# `cleanup_files` are the per-profile data files cask removes (cache dir is
-# wiped wholesale; these are the cookies/history/login files inside each
-# profile).
+# `profile_dir`/`cache_dir` are HOME-relative base dirs used by
+# `cask.lib.wipe_user_traces`; `profile_glob` is the profile subdir pattern
+# (Chromium uses a fixed "Default").
+# `cleanup_files` are the per-profile data files `wipe_user_traces` removes
+# (cache dir is wiped wholesale; these are the cookies/history/login files
+# inside each profile).
 
 
 def _chromium_browser(

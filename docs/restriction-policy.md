@@ -145,8 +145,8 @@ No apt or dpkg grant exists in the sudoers set. The seven files in
 Ark core, tools deployment, and clipboard. `apt` is not among them.
 
 `ark enable` writes mode `focused` *and* removes the user from the sudo
-group (`ark/scripts/ark/enable.py:363,372`), so no sudo path to apt
-exists at all. `ark disable` is the only route back (`disable.py:265,288`,
+group (`ark/scripts/ark/enable.py:440,457`), so no sudo path to apt
+exists at all. `ark disable` is the only route back (`disable.py`,
 mode `unrestricted`).
 
 Package management is therefore a deliberate friction event, not routine
