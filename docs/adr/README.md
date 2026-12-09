@@ -20,6 +20,7 @@ File an ADR iff ≥2 boxes check, or any ⭐ alone. Else: commit message
 
 | Status | Title | File |
 |---|---|---|
+| Accepted (2026-12-09) | Critical packages auto-allowlisted, not hand-linked | [019-critical-packages-auto-allowlisted.md](019-critical-packages-auto-allowlisted.md) |
 | Accepted (2026-12-07) | opslog owns stdout for data rows, never the terminal sink | [018-opslog-data-channel.md](018-opslog-data-channel.md) |
 | Accepted (2026-10-22) | install.py unlocks root to DISABLE_ROOT_PASSWORD for su - recovery | [015-root-account-recovery.md](015-root-account-recovery.md) |
 | Accepted (2026-10-22) | npm globals install to the user prefix, never sudo | [014-user-npm-prefix.md](014-user-npm-prefix.md) |

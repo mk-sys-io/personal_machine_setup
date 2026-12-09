@@ -1400,7 +1400,7 @@ def device_owner_state() -> str | None:
     return m.group(1) if m else None
 
 
-# ── v2 policy sync (etc/mdm/policy/policy.json) ───────────────────────────────
+# ── v3 policy sync (etc/mdm/policy/policy.json) ───────────────────────────────
 def _load_policy() -> dict:
     return _shared_load_policy()
 
@@ -1461,10 +1461,60 @@ def _link_id(
     return None
 
 
+def _desired_apps(policy: dict) -> list[dict]:
+    """Desired config links: `apps` verbatim, plus normalized `critical`
+    entries (keep_system/action 1), plus baseline stubs for any
+    BASELINE_LINKS pkg not already present. Deduped by pkg; the agent
+    package must be declared in `critical` — never synthesized here."""
+    critical = policy.get("critical", [])
+    if AGENT_PKG not in {entry.get("pkg") for entry in critical}:
+        raise RuntimeError(
+            f"policy critical must include agent package {AGENT_PKG!r}; "
+            "refusing to synthesize it from BASELINE_LINKS"
+        )
+    desired: list[dict] = []
+    seen: set[str] = set()
+    for entry in policy["apps"]:
+        pkg = entry["pkg"]
+        if pkg in seen:
+            continue
+        seen.add(pkg)
+        desired.append(dict(entry))
+    for entry in critical:
+        pkg = entry["pkg"]
+        if pkg in seen:
+            continue
+        seen.add(pkg)
+        desired.append(
+            {
+                "pkg": pkg,
+                "name": entry.get("name", pkg),
+                "kind": "keep_system",
+                "action": 1,
+                "show_icon": entry.get("show_icon", False),
+            }
+        )
+    for pkg in sorted(BASELINE_LINKS):
+        if pkg in seen:
+            continue
+        seen.add(pkg)
+        desired.append(
+            {
+                "pkg": pkg,
+                "name": pkg,
+                "kind": "keep_system",
+                "action": 1,
+                "show_icon": False,
+            }
+        )
+    return desired
+
+
 def _plan_sync(policy: dict, catalog: list[dict], live_apps: list[dict]) -> dict:
     catalog_by_pkg = {a["pkg"]: a for a in catalog if a.get("pkg")}
     live = {a["pkg"]: a for a in live_apps if a.get("selected") and a.get("pkg")}
-    allowed = {entry["pkg"] for entry in policy["apps"]} | BASELINE_LINKS
+    desired_apps = _desired_apps(policy)
+    allowed = {entry["pkg"] for entry in desired_apps}
     unlink = [
         {"pkg": pkg, "application_id": int(item["id"])}
         for pkg, item in live.items()
@@ -1474,7 +1524,7 @@ def _plan_sync(policy: dict, catalog: list[dict], live_apps: list[dict]) -> dict
     link: list[dict] = []
     update: list[dict] = []
     unchanged: list[dict] = []
-    for entry in policy["apps"]:
+    for entry in desired_apps:
         pkg = entry["pkg"]
         want_action = int(entry.get("action", 1))
         want_icon = bool(entry.get("show_icon", False))
@@ -1713,16 +1763,23 @@ def sync_policy(base_url: str, token: str, config_name: str) -> tuple[int, list[
         config2 = _envelope_data(raw2)
         apps2 = _config_apps(base_url, token, config_id)
         selected = {a["pkg"]: a for a in apps2 if a.get("selected") and a.get("pkg")}
-        for app in policy["apps"]:
+        desired_apps = _desired_apps(policy)
+        for app in desired_apps:
             pkg = app["pkg"]
             live_app = selected.get(pkg)
-            if live_app is None or int(live_app.get("action", 0)) != int(
-                app.get("action", 1)
+            if (
+                live_app is None
+                or int(live_app.get("action", 0)) != int(app.get("action", 1))
+                or bool(live_app.get("showIcon")) != bool(app.get("show_icon", False))
             ):
                 messages.append(f"verify: {pkg} not linked correctly")
-        extras = sorted(
-            set(selected) - {entry["pkg"] for entry in policy["apps"]} - BASELINE_LINKS
-        )
+        blocked = {entry["pkg"] for entry in policy.get("blocked", [])}
+        still_linked = sorted(blocked & set(selected))
+        if still_linked:
+            messages.append(
+                "verify: blocked apps still linked: " + ",".join(still_linked)
+            )
+        extras = sorted(set(selected) - {entry["pkg"] for entry in desired_apps})
         if extras:
             messages.append("verify: unexpected linked apps: " + ",".join(extras[:10]))
         if (
@@ -1776,7 +1833,7 @@ def run_enroll() -> int:
             f"policy data violates D10 anti-coupling: {d10_violations}",
         )
         return 1
-    n_apps = len(policy["apps"])
+    n_apps = len(_desired_apps(policy))
     _, config_name = load_device_vars()
     base_url = agent_url()
     if not _confirm(

@@ -131,28 +131,48 @@ One line per component; details follow in later sections.
 
 ## 6. Policy model
 
-- Data file: `etc/mdm/policy/policy.json`, field `schema` = 2, with fields
-  `restrictions`, `apps`, and `blocked`.
+- Data file: `etc/mdm/policy/policy.json`, field `schema` = 3, with fields
+  `restrictions`, `apps`, `critical`, and `blocked` (ADR 019).
 - The `restrictions` string is:
   `no_install_unknown_sources,no_factory_reset,no_safe_boot,no_add_user,no_remove_user,no_control_apps,no_user_switch,no_network_reset,no_config_date_time`
   (`etc/mdm/policy/policy.json`, field `restrictions`).
-- The model is allowlist with default-deny: listed apps are linked to the
-  server configuration with `action` and `show_icon`; anything not permitted
-  is denied by the agent (`etc/mdm/policy/policy.json`, fields `apps` and
-  `comment`; `docs/android-debloat-runbook.md`, section `Invariants`).
+- The model is allowlist with default-deny: linked apps are permitted;
+  anything not in the desired allowlist is denied by the agent
+  (`etc/mdm/policy/policy.json`, fields `apps`, `critical`, and `comment`;
+  `docs/android-debloat-runbook.md`, section `Invariants`).
+- `apps` (24 entries) is the non-critical allowlist: user apps carried
+  verbatim with `pkg`, `name`, `kind`, `action`, and `show_icon`.
+- `critical` (22 entries) is a required non-empty list of
+  `{pkg, name, show_icon[, note]}` infrastructure packages — one record per
+  package, protected from debloat and auto-allowlisted as `kind:
+  keep_system`, `action: 1` (ADR 019). Disjointness invariants:
+  `apps ∩ critical = ∅` and `(apps ∪ critical) ∩ blocked = ∅`;
+  `com.hmdm.launcher` is in `critical` and in `BASELINE_LINKS`
+  (`lib/67-mdm-provision.py`, `_desired_apps` and `BASELINE_LINKS`).
 - `blocked` is a repo-side deny list, not a server blacklist. It currently
   names YouTube (`com.google.android.youtube`), YouTube Music
-  (`com.google.android.apps.youtube.music`), and Chrome
-  (`com.android.chrome`), which must never be allowlisted
-  (`etc/mdm/policy/policy.json`, field `blocked` and its `reason` entries).
-- Application: `lib/67-mdm-provision.py --enroll` applies `policy.json` to
-  the server configuration behind a confirmation prompt and the admin
-  password (`sync_policy`, `_apply_links`, `_apply_restrictions`, and
-  `run_enroll`).
+  (`com.google.android.apps.youtube.music`), Chrome
+  (`com.android.chrome`), Permission Controller (Google)
+  (`com.google.android.permissioncontroller`, moved from `critical`
+  2026-12-09 to lock the permission/role/default-apps UI; ADR 019
+  addendum), and XOS Launcher (`com.transsion.XOSLauncher`, moved from
+  `apps` 2026-12-09 as a test to agent-deny any return to the OEM
+  launcher; ADR 019 test addendum), which must never be allowlisted
+  (`etc/mdm/policy/policy.json`, field `blocked`).
+- Application: `lib/67-mdm-provision.py --enroll` unions `apps` and
+  `critical` via `_desired_apps` (deduped by `pkg`; `BASELINE_LINKS`
+  stubs added only for packages not already present) and applies the
+  result to the server configuration behind a confirmation prompt and the
+  admin password (`sync_policy`, `_apply_links`, `_apply_restrictions`,
+  and `run_enroll`). Desired allowlist: 46 (+Google Files in `apps`,
+  −Google PermissionController from `critical`, −XOS Launcher from
+  `apps` to `blocked` as a test — verify by package, not by count).
 - Validation: `lib/66-mdm-baseline.py` re-checks the committed policy data —
-  valid JSON, required keys, and the anti-coupling scan — without applying it
-  (`converged`, via the shared `load_policy` and `anti_coupling_violations`
-  imports).
+  valid JSON, required keys, `critical` shape/disjointness, and the
+  anti-coupling scan — without applying it (`converged`, via the shared
+  `load_policy` and `anti_coupling_violations` imports).
+  `ark/scripts/ark/preflight.py` duplicates the validator and the link
+  check (`_policy`, `gate_app_links`) and fails closed on mismatch.
 
 ## 7. Credentials and boundaries
 
@@ -216,15 +236,18 @@ Authoritative files and symbols. Update this doc whenever modules 63, 64,
   `converged`; imports `load_policy` and `anti_coupling_violations` from
   `mdm_policy_data`.
 - `lib/67-mdm-provision.py` — `APK_URL`, `AGENT_PKG`, `RECEIVER`,
-  `REVERSE_PORTS`, `agent_url`, `stage_apk`, `ensure_forwards`,
-  `channel_chain`, `acquire_init_payload`, `_build_init_json`,
-  `sync_policy`, `run_enroll`, `run_ensure_device`, `run_ensure_channel`,
-  `run_watch_channel`, `install_channel_unit`.
+  `REVERSE_PORTS`, `BASELINE_LINKS`, `agent_url`, `stage_apk`,
+  `ensure_forwards`, `channel_chain`, `acquire_init_payload`,
+  `_build_init_json`, `_desired_apps`, `sync_policy`, `run_enroll`,
+  `run_ensure_device`, `run_ensure_channel`, `run_watch_channel`,
+  `install_channel_unit`.
 - `lib/helpers/mdm_policy_data.py` — shared policy validator imported by
   modules 66 and 67: `load_policy`, `anti_coupling_violations`,
   `REQUIRED_POLICY_KEYS`.
+- `ark/scripts/ark/preflight.py` — duplicated policy validator and link
+  gate: `_policy`, `gate_app_links`.
 - `etc/mdm/policy/policy.json` — `schema`, `restrictions`, `apps`,
-  `blocked`.
+  `critical`, `blocked`.
 - `etc/mdm/systemd/user/mdm-channel.service` — `ExecStart` watcher unit.
 - `lib/README.md` — trunk dispatch table and REST envelope contract.
 - `packages/apt.txt` — MDM server, TLS, and enrollment package sections.

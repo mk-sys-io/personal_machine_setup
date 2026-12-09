@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Single shared validator for the v2 MDM policy data file (etc/mdm/policy/policy.json)."""
+"""Single shared validator for the v3 MDM policy data file (etc/mdm/policy/policy.json)."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ REQUIRED_POLICY_KEYS = (
     "comment",
     "restrictions",
     "apps",
+    "critical",
 )
 
 # D10 anti-coupling: never key on serial/IMEI. A 15-digit run is IMEI-shaped.
@@ -40,12 +41,14 @@ def load_policy() -> dict:
     if missing:
         raise RuntimeError(f"policy data missing keys: {', '.join(missing)}")
 
-    if policy["schema"] != 2:
-        raise RuntimeError(f"policy schema must be 2, got {policy['schema']!r}")
+    if policy["schema"] != 3:
+        raise RuntimeError(f"policy schema must be 3, got {policy['schema']!r}")
 
     apps = policy["apps"]
     if not isinstance(apps, list):
         raise RuntimeError("policy apps must be a list")
+    if not apps:
+        raise RuntimeError("policy apps must be a non-empty list")
     seen_pkgs: set[str] = set()
     for index, app in enumerate(apps):
         if not isinstance(app, dict):
@@ -63,6 +66,64 @@ def load_policy() -> dict:
         if pkg in seen_pkgs:
             raise RuntimeError(f"policy apps[{index}] has duplicate pkg {pkg!r}")
         seen_pkgs.add(pkg)
+
+    critical = policy["critical"]
+    if not isinstance(critical, list):
+        raise RuntimeError("policy critical must be a list")
+    if not critical:
+        raise RuntimeError("policy critical must be a non-empty list")
+    seen_critical_pkgs: set[str] = set()
+    for index, entry in enumerate(critical):
+        if not isinstance(entry, dict):
+            raise RuntimeError(f"policy critical[{index}] must be a dict")
+        unknown_keys = set(entry) - {"pkg", "name", "show_icon", "note"}
+        if unknown_keys:
+            raise RuntimeError(
+                f"policy critical[{index}] has unknown keys: {sorted(unknown_keys)!r}"
+            )
+        pkg = entry.get("pkg")
+        if not isinstance(pkg, str) or not pkg:
+            raise RuntimeError(
+                f"policy critical[{index}] must have a non-empty string 'pkg'"
+            )
+        name = entry.get("name")
+        if not isinstance(name, str) or not name:
+            raise RuntimeError(
+                f"policy critical[{index}] must have a non-empty string 'name'"
+            )
+        if type(entry.get("show_icon")) is not bool:
+            raise RuntimeError(
+                f"policy critical[{index}] must have a strict bool 'show_icon'"
+            )
+        if "note" in entry and not isinstance(entry["note"], str):
+            raise RuntimeError(f"policy critical[{index}] 'note' must be a string")
+        if pkg in seen_critical_pkgs:
+            raise RuntimeError(f"policy critical[{index}] has duplicate pkg {pkg!r}")
+        seen_critical_pkgs.add(pkg)
+
+    blocked = policy.get("blocked", [])
+    if not isinstance(blocked, list):
+        raise RuntimeError("policy blocked must be a list")
+    seen_blocked: set[str] = set()
+    for index, blocked_app in enumerate(blocked):
+        if not isinstance(blocked_app, dict):
+            raise RuntimeError(f"policy blocked[{index}] must be a dict")
+        pkg = blocked_app.get("pkg")
+        if not isinstance(pkg, str) or not pkg:
+            raise RuntimeError(
+                f"policy blocked[{index}] must have a non-empty string 'pkg'"
+            )
+        if pkg in seen_blocked:
+            raise RuntimeError(f"policy blocked[{index}] has duplicate pkg {pkg!r}")
+        seen_blocked.add(pkg)
+
+    overlap = sorted(seen_pkgs & seen_critical_pkgs)
+    if overlap:
+        raise RuntimeError(f"policy apps and critical overlap: {overlap!r}")
+
+    overlap = sorted((seen_pkgs | seen_critical_pkgs) & seen_blocked)
+    if overlap:
+        raise RuntimeError(f"policy apps/critical and blocked overlap: {overlap!r}")
 
     restrictions = policy["restrictions"]
     if not isinstance(restrictions, str) or not re.fullmatch(

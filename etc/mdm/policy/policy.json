@@ -1,15 +1,8 @@
 {
-  "schema": 2,
-  "comment": "Headwind-native policy; applied to the server by lib/67 --enroll.",
+  "schema": 3,
+  "comment": "Headwind-native policy; applied to the server by lib/67 --enroll. 'blocked' is a repo-side deny list: Headwind has no blacklist; blocked packages are omitted from the server allowlist and default-denied by the agent. critical[] lists protected infrastructure packages; each is auto-allowlisted with action 1/keep_system; see docs/adr/019-critical-packages-auto-allowlisted.md.",
   "restrictions": "no_install_unknown_sources,no_factory_reset,no_safe_boot,no_add_user,no_remove_user,no_control_apps,no_user_switch,no_network_reset,no_config_date_time",
   "apps": [
-    {
-      "pkg": "com.openai.chatgpt",
-      "name": "ChatGPT",
-      "kind": "whitelist",
-      "action": 1,
-      "show_icon": true
-    },
     {
       "pkg": "com.google.android.gm",
       "name": "Gmail",
@@ -98,13 +91,6 @@
       "show_icon": true
     },
     {
-      "pkg": "com.google.android.inputmethod.latin",
-      "name": "com.google.android.inputmethod.latin",
-      "kind": "keep_system",
-      "action": 1,
-      "show_icon": true
-    },
-    {
       "pkg": "com.google.android.apps.wellbeing",
       "name": "com.google.android.apps.wellbeing",
       "kind": "keep_system",
@@ -126,14 +112,6 @@
       "action": 1,
       "show_icon": false,
       "note": "Android framework package (framework-res.apk, UID 1000). Headwind default-deny blocks it as an unknown foreground package, which breaks the system share sheet (android/com.android.internal.app.ChooserActivity) - observed 2026-12-05: 'package android blocked'. Keep allowed; no launcher icon exists. Never hide/uninstall."
-    },
-    {
-      "pkg": "com.android.settings",
-      "name": "Settings",
-      "kind": "keep_system",
-      "action": 1,
-      "show_icon": true,
-      "note": "AOSP package retained by XOS (TranSettings.apk); live ADB: /system_ext/priv-app/TranSettings/TranSettings.apk; profile/packages-f.txt:216"
     },
     {
       "pkg": "com.android.settings.intelligence",
@@ -172,7 +150,7 @@
       "name": "File Manager",
       "kind": "keep_system",
       "action": 1,
-      "show_icon": true,
+      "show_icon": false,
       "note": "OEM-specific (Transsion XOS/HiOS File Manager); preinstalled at /system_ext/app/FileManager/FileManager.apk; published by Transsion Holdings on Play. Not AOSP - the platform document UI is com.google.android.documentsui."
     },
     {
@@ -184,20 +162,12 @@
       "note": "Android platform document picker (AOSP DocumentsUI, Google build); preinstalled at /system/priv-app/DocumentsUIGoogle/DocumentsUIGoogle.apk; launcher activity com.android.documentsui.LauncherActivity. Not OEM-specific."
     },
     {
-      "pkg": "com.transsion.XOSLauncher",
-      "name": "XOS Launcher",
-      "kind": "keep_system",
-      "action": 1,
-      "show_icon": false,
-      "note": "OEM stock launcher (Transsion XOS QuickstepLauncher); preinstalled at /system_ext/app/XLauncher/XLauncher.apk; vendor default HOME in profile/manifest.json:51, overridden by the Headwind agent's persistent HOME. OEM-specific, not AOSP."
-    },
-    {
-      "pkg": "com.sh.smart.caller",
-      "name": "Phone",
-      "kind": "keep_system",
+      "pkg": "com.google.android.apps.nbu.files",
+      "name": "Google Files",
+      "kind": "whitelist",
       "action": 1,
       "show_icon": true,
-      "note": "DIALER role holder (android.app.role.DIALER); Transsion privileged product app at /product/priv-app/SmartCaller/SmartCaller.apk; sole dialer (no com.android.dialer); live-confirmed 2026-11-28."
+      "note": "User-installed via Play Store (installer com.android.vending; /data/app update over /product/priv-app/FilesGoogle stub); holds no role (dumpsys role); distinct from com.transsion.filemanagerx and DocumentsUI"
     },
     {
       "pkg": "com.whatsapp",
@@ -212,6 +182,146 @@
       "kind": "whitelist",
       "action": 1,
       "show_icon": true
+    }
+  ],
+  "critical": [
+    {
+      "pkg": "com.android.bluetooth",
+      "name": "Bluetooth",
+      "show_icon": false
+    },
+    {
+      "pkg": "com.android.emergency",
+      "name": "Emergency",
+      "show_icon": false
+    },
+    {
+      "pkg": "com.android.externalstorage",
+      "name": "External Storage",
+      "show_icon": false
+    },
+    {
+      "pkg": "com.android.keychain",
+      "name": "Key Chain",
+      "show_icon": false
+    },
+    {
+      "pkg": "com.android.managedprovisioning",
+      "name": "Managed Provisioning",
+      "show_icon": false
+    },
+    {
+      "pkg": "com.android.mtp",
+      "name": "MTP",
+      "show_icon": false
+    },
+    {
+      "pkg": "com.android.nfc",
+      "name": "NFC",
+      "show_icon": false
+    },
+    {
+      "pkg": "com.android.packageinstaller",
+      "name": "Package Installer (AOSP)",
+      "show_icon": false
+    },
+    {
+      "pkg": "com.android.permissioncontroller",
+      "name": "Permission Controller (AOSP)",
+      "show_icon": false
+    },
+    {
+      "pkg": "com.android.phone",
+      "name": "Phone",
+      "show_icon": false
+    },
+    {
+      "pkg": "com.android.providers.settings",
+      "name": "Settings Storage",
+      "show_icon": false
+    },
+    {
+      "pkg": "com.android.providers.telephony",
+      "name": "Telephony Provider",
+      "show_icon": false
+    },
+    {
+      "pkg": "com.android.server.telecom",
+      "name": "Telecom",
+      "show_icon": false
+    },
+    {
+      "pkg": "com.android.settings",
+      "name": "Settings",
+      "show_icon": true,
+      "note": "AOSP package retained by XOS (TranSettings.apk); live ADB: /system_ext/priv-app/TranSettings/TranSettings.apk; profile/packages-f.txt:216"
+    },
+    {
+      "pkg": "com.android.shell",
+      "name": "Shell",
+      "show_icon": false
+    },
+    {
+      "pkg": "com.android.systemui",
+      "name": "System UI",
+      "show_icon": false
+    },
+    {
+      "pkg": "com.google.android.ims",
+      "name": "Google IMS",
+      "show_icon": false
+    },
+    {
+      "pkg": "com.google.android.inputmethod.latin",
+      "name": "com.google.android.inputmethod.latin",
+      "show_icon": true
+    },
+    {
+      "pkg": "com.google.android.packageinstaller",
+      "name": "Package Installer (Google)",
+      "show_icon": false
+    },
+    {
+      "pkg": "com.hmdm.launcher",
+      "name": "Headwind Launcher",
+      "show_icon": false
+    },
+    {
+      "pkg": "com.mediatek.ims",
+      "name": "MediaTek IMS",
+      "show_icon": false
+    },
+    {
+      "pkg": "com.sh.smart.caller",
+      "name": "Phone",
+      "show_icon": false,
+      "note": "DIALER role holder (android.app.role.DIALER); Transsion privileged product app at /product/priv-app/SmartCaller/SmartCaller.apk; sole dialer (no com.android.dialer); live-confirmed 2026-11-28."
+    }
+  ],
+  "blocked": [
+    {
+      "pkg": "com.google.android.youtube",
+      "name": "YouTube",
+      "reason": "D0 debloat batch 0; never allowlist; agent default-deny blocks launch if reinstalled"
+    },
+    {
+      "pkg": "com.google.android.apps.youtube.music",
+      "name": "YouTube Music",
+      "reason": "D0 debloat batch 1; never allowlist; agent default-deny blocks launch if reinstalled"
+    },
+    {
+      "pkg": "com.android.chrome",
+      "name": "Chrome",
+      "reason": "D0 debloat batch 3 (BROWSER override); never allowlist; agent default-deny blocks launch if reinstalled"
+    },
+    {
+      "pkg": "com.google.android.permissioncontroller",
+      "name": "Permission Controller (Google)",
+      "reason": "Lockdown 2026-12-09: hosts permission/role/default-apps UI; defaults already set (SMS/DIALER/HOME verified); agent default-deny closes on-device role/permission changes; adb cmd role (system_server, package android) unaffected. Package stays installed, only unlinked/denied. Recovery: restore to critical + python3 lib/67-mdm-provision.py --enroll. AOSP twin com.android.permissioncontroller stays critical (not separately installed on this device)."
+    },
+    {
+      "pkg": "com.transsion.XOSLauncher",
+      "name": "XOS Launcher"
     }
   ]
 }

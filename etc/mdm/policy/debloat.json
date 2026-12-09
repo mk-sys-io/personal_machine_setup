@@ -68,12 +68,12 @@
     {
       "pkg": "com.google.android.apps.nbu.files",
       "name": "com.google.android.apps.nbu.files",
-      "batch": 1,
-      "action": "uninstall-user0",
-      "tier": 1,
-      "reason": "final-goal: D0 debloat (batch 1)",
-      "verify": "absent from pm list packages; device boots; calls/SMS work; agent green",
-      "checked": "2026-11-21"
+      "batch": null,
+      "action": "keep",
+      "tier": 3,
+      "reason": "keep: allowlisted in policy.json apps (user-installed Google Files, 2026-12-09); supersedes D0 batch-1 removal",
+      "verify": "n/a (never removed)",
+      "checked": "2026-12-09"
     },
     {
       "pkg": "com.google.android.apps.tachyon",
@@ -989,16 +989,6 @@
       "checked": "2026-11-21"
     },
     {
-      "pkg": "com.hmdm.pager",
-      "name": "com.hmdm.pager",
-      "batch": null,
-      "action": "keep",
-      "tier": 3,
-      "reason": "final-goal: keep (management/communication/utility/OTA)",
-      "verify": "n/a (never removed)",
-      "checked": "2026-11-21"
-    },
-    {
       "pkg": "com.android.launcher3",
       "name": "com.android.launcher3",
       "batch": null,
@@ -1051,12 +1041,12 @@
     {
       "pkg": "com.google.android.apps.messaging",
       "name": "com.google.android.apps.messaging",
-      "batch": null,
-      "action": "keep",
-      "tier": 3,
-      "reason": "final-goal: keep (management/communication/utility/OTA)",
-      "verify": "n/a (never removed)",
-      "checked": "2026-11-21"
+      "batch": 1,
+      "action": "uninstall-user0",
+      "tier": 1,
+      "reason": "final-goal: D0 debloat (batch 1, after Truecaller is default SMS)",
+      "verify": "absent from pm list packages; device boots; SMS works via Truecaller",
+      "checked": "2026-12-08"
     },
     {
       "pkg": "com.google.android.apps.wellbeing",

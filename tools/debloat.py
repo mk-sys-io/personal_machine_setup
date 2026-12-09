@@ -2,8 +2,11 @@
 """debloat — D0 ADB debloat runner (Phase D0).
 
 Mutating CLI; needs adb + a connected device. Manifest is the only allowlist:
-etc/mdm/policy/debloat.json. Read-only by default: `plan` previews. `apply` is the only mutating subcommand
-and requires --yes or an interactive [y/N]. `--user N` selects the target Android user (default 0).
+etc/mdm/policy/debloat.json. Read-only by default: `plan` previews. `apply`,
+`promote`, and `set-default-sms` are mutating; `apply` and `set-default-sms`
+require --yes or interactive [y/N]; `promote` requires
+--confirm-clean-reboot. `promote` also requires --yes or interactive [y/N].
+`--user N` selects the target Android user (default 0).
 
 Exit codes: 0 ok, 1 failure, 2 usage, 130 interrupted.
 Stdlib only.
@@ -18,33 +21,6 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-
-CRITICAL = {
-    "com.android.systemui",
-    "com.android.settings",
-    "com.android.providers.settings",
-    "com.android.packageinstaller",
-    "com.google.android.packageinstaller",
-    "com.android.permissioncontroller",
-    "com.google.android.permissioncontroller",
-    "com.android.phone",
-    "com.android.server.telecom",
-    "com.android.providers.telephony",
-    "com.android.bluetooth",
-    "com.android.nfc",
-    "com.android.keychain",
-    "com.android.shell",
-    "com.android.externalstorage",
-    "com.android.mtp",
-    "com.android.managedprovisioning",
-    "com.android.emergency",
-    "com.mediatek.ims",
-    "com.google.android.ims",
-    "com.google.android.inputmethod.latin",
-    "com.sh.smart.caller",
-    "com.google.android.apps.messaging",
-    "com.hmdm.launcher",
-}
 
 ROLE_REFUSE = {"HOME", "IME", "DIALER", "SMS", "EMERGENCY"}
 ROLE_OVERRIDE_OK = {"SYSTEM_GALLERY", "BROWSER", "ASSISTANT"}
@@ -66,6 +42,17 @@ def get_repo_root() -> Path:
                 if val:
                     return Path(val)
     return Path(__file__).resolve().parent.parent
+
+
+def _critical_pkgs() -> set[str]:
+    helper_dir = get_repo_root() / "lib" / "helpers"
+    if not helper_dir.is_dir():
+        raise RuntimeError(f"mdm policy helper dir missing: {helper_dir}")
+    sys.path.insert(0, str(helper_dir))
+    from mdm_policy_data import load_policy
+
+    policy = load_policy()
+    return {entry["pkg"] for entry in policy["critical"]}
 
 
 def _adb(*args, serial=None, timeout=60):
@@ -249,7 +236,9 @@ def cmd_capture(args):
     return 0
 
 
-def validate_manifest(manifest, serial=None, user=0):
+def validate_manifest(manifest, serial=None, user=0, critical=None):
+    if critical is None:
+        critical = _critical_pkgs()
     errors = []
     warnings = []
     fp_expected = manifest.get("fingerprint")
@@ -276,7 +265,7 @@ def validate_manifest(manifest, serial=None, user=0):
 
     # critical set intersection
     crit_hit = [
-        e["pkg"] for e in entries if e["pkg"] in CRITICAL and e["tier"] in (1, 2)
+        e["pkg"] for e in entries if e["pkg"] in critical and e["tier"] in (1, 2)
     ]
     if crit_hit:
         errors.append(f"critical-set intersection: {crit_hit}")
@@ -308,7 +297,7 @@ def validate_manifest(manifest, serial=None, user=0):
         else:
             if b is not None:
                 errors.append("{}: tier3 must have batch null".format(e["pkg"]))
-        if e["pkg"] in CRITICAL and t in (1, 2):
+        if e["pkg"] in critical and t in (1, 2):
             errors.append("{}: critical package in tier {}".format(e["pkg"], t))
         # role refusal
         ro = e.get("role_override")
@@ -368,11 +357,60 @@ def validate_manifest(manifest, serial=None, user=0):
     return errors, warnings, serial
 
 
-def cmd_check(args):
-    manifest = load_manifest(args.manifest)
+def cmd_set_default_sms(args):
+    pkg = args.pkg
+    stop = _require_tty(args, f"debloat set-default-sms {pkg} --yes")
+    if stop is not None:
+        return stop
+
     serial = _one_device()
     user = getattr(args, "user", 0)
-    errors, warnings, _ = validate_manifest(manifest, serial=serial, user=user)
+
+    if pkg not in installed_set(serial, user=user):
+        print(f"error: {pkg} not installed for user {user}", file=sys.stderr)
+        return 1
+
+    if parse_roles(serial).get("SMS") == pkg:
+        print(f"default SMS holder already: {pkg} (user {user})")
+        return 0
+
+    if not args.yes and not _confirm(f"Set {pkg} as default SMS app?"):
+        print("aborted", file=sys.stderr)
+        return 1
+
+    r = _adb(
+        "shell",
+        "cmd",
+        "role",
+        "add-role-holder",
+        "--user",
+        str(user),
+        "android.app.role.SMS",
+        pkg,
+        serial=serial,
+    )
+    out = (r.stdout or "") + (r.stderr or "")
+    if r.returncode != 0 or _looks_like_remote_error(out):
+        print(f"error: {out.strip()}", file=sys.stderr)
+        return 1
+
+    holder = parse_roles(serial).get("SMS")
+    if holder != pkg:
+        print(f"error: SMS holder is {holder!r}, expected {pkg!r}", file=sys.stderr)
+        return 1
+
+    print(f"default SMS holder: {pkg} (user {user})")
+    return 0
+
+
+def cmd_check(args):
+    manifest = load_manifest(args.manifest)
+    critical = _critical_pkgs()
+    serial = _one_device()
+    user = getattr(args, "user", 0)
+    errors, warnings, _ = validate_manifest(
+        manifest, serial=serial, user=user, critical=critical
+    )
     for w in warnings:
         print(f"WARN: {w}", file=sys.stderr)
     n = len(manifest["entries"])
@@ -419,9 +457,12 @@ def cmd_check(args):
 
 def cmd_plan(args):
     manifest = load_manifest(args.manifest)
+    critical = _critical_pkgs()
     serial = _one_device()
     user = getattr(args, "user", 0)
-    errors, warnings, _ = validate_manifest(manifest, serial=serial, user=user)
+    errors, warnings, _ = validate_manifest(
+        manifest, serial=serial, user=user, critical=critical
+    )
     for w in warnings:
         print(f"WARN: {w}", file=sys.stderr)
     if errors:
@@ -603,9 +644,12 @@ def cmd_apply(args):
         print("error: --from requires --each", file=sys.stderr)
         return 2
     manifest = load_manifest(args.manifest)
+    critical = _critical_pkgs()
     serial = _one_device()
     user = getattr(args, "user", 0)
-    errors, _warnings, _ = validate_manifest(manifest, serial=serial, user=user)
+    errors, _warnings, _ = validate_manifest(
+        manifest, serial=serial, user=user, critical=critical
+    )
     if errors:
         for e in errors:
             print(f"FAIL: {e}", file=sys.stderr)
@@ -700,9 +744,15 @@ def _verify_state(manifest, serial, batch, user=0):
 
 def cmd_verify(args):
     manifest = load_manifest(args.manifest)
+    critical = _critical_pkgs()
     serial = _one_device()
     user = getattr(args, "user", 0)
     failures, checked = _verify_state(manifest, serial, args.batch, user=user)
+    for e in manifest["entries"]:
+        if e["tier"] in (1, 2) and e["pkg"] in critical:
+            failures.append(
+                "critical package in tier {}: {}".format(e["tier"], e["pkg"])
+            )
 
     if failures:
         for f in failures:
@@ -731,8 +781,16 @@ def cmd_promote(args):
     if stop is not None:
         return stop
     manifest = load_manifest(args.manifest)
+    critical = _critical_pkgs()
     serial = _one_device()
     user = getattr(args, "user", 0)
+    errors, _warnings, _ = validate_manifest(
+        manifest, serial=serial, user=user, critical=critical
+    )
+    if errors:
+        for e in errors:
+            print(f"FAIL: {e}", file=sys.stderr)
+        return 1
 
     batch = args.batch
     tier2_entries = [
@@ -809,6 +867,15 @@ def main(argv=None):
     p.set_defaults(func=cmd_capture)
 
     p = sub.add_parser(
+        "set-default-sms",
+        parents=[common],
+        help="set the default SMS role holder (mutating)",
+    )
+    p.add_argument("pkg", help="package name, e.g. com.truecaller")
+    p.add_argument("--yes", action="store_true")
+    p.set_defaults(func=cmd_set_default_sms)
+
+    p = sub.add_parser(
         "check",
         parents=[common],
         help="pre-flight gate: manifest, fingerprint, roles, batch structure",
@@ -880,6 +947,7 @@ def main(argv=None):
         RuntimeError,
         ValueError,
         OSError,
+        ImportError,
         json.JSONDecodeError,
         subprocess.SubprocessError,
     ) as e:

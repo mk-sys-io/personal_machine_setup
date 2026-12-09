@@ -249,13 +249,21 @@ def run(user: str) -> tuple[bool, str]:
         }
         if not policy_apps:
             return False, "policy.json has no apps — cannot verify the configuration"
+        policy_critical = {
+            str(c.get("pkg"))
+            for c in (policy.get("critical") or [])
+            if isinstance(c, dict) and c.get("pkg")
+        }
+        expected_pkgs = policy_apps | policy_critical
         payload_apps = {
             a["pkg"]
             for a in (payload.get("applications") or [])
             if isinstance(a, dict) and a.get("pkg")
         }
-        allowed = policy_apps | {AGENT_PKG}
-        missing = sorted(policy_apps - payload_apps)
+        allowed = set(expected_pkgs)
+        if AGENT_PKG not in allowed:
+            allowed.add(AGENT_PKG)
+        missing = sorted(expected_pkgs - payload_apps)
         if missing:
             return False, "missing from the applied payload: " + ",".join(missing)
         sql_rows = psql_rows(
@@ -286,13 +294,30 @@ def run(user: str) -> tuple[bool, str]:
                     False,
                     f"action mismatch for {pkg}: policy {policy_action} server {server_action}",
                 )
+        for entry in policy.get("critical") or []:
+            if not isinstance(entry, dict):
+                continue
+            pkg = str(entry.get("pkg") or "")
+            if not pkg:
+                continue
+            if pkg not in sql_map:
+                return (
+                    False,
+                    f"action mismatch for {pkg}: policy 1 server <not linked>",
+                )
+            server_action = int(sql_map[pkg])
+            if server_action != 1:
+                return (
+                    False,
+                    f"action mismatch for {pkg}: policy 1 server {server_action}",
+                )
         extra_sql = sorted(pkg for pkg in sql_map if pkg not in allowed)
         if extra_sql:
             return False, _extra_detail("unexpected linked apps", extra_sql)
         extra_payload = sorted(pkg for pkg in payload_apps if pkg not in allowed)
         if extra_payload:
             return False, _extra_detail("unexpected apps in payload", extra_payload)
-        return True, f"{len(policy_apps)} apps linked"
+        return True, f"{len(expected_pkgs)} apps linked"
 
     def gate_adb_serial() -> tuple[bool, str]:
         serial = _phone_serial(user)
@@ -454,7 +479,10 @@ def run(user: str) -> tuple[bool, str]:
 
 
 def _policy() -> dict:
-    """Load and validate the rendered policy.json; one line per failed check."""
+    """Load and validate the rendered policy.json; one line per failed check.
+
+    Duplicated from lib/helpers/mdm_policy_data.py; keep in lockstep.
+    """
     try:
         text = POLICY_PATH.read_text(encoding="utf-8")
     except OSError as e:
@@ -469,8 +497,8 @@ def _policy() -> dict:
         raise PreflightError(f"policy at {POLICY_PATH}: top level must be an object")
     if "comment" not in policy:
         raise PreflightError(f"policy at {POLICY_PATH}: missing required 'comment' key")
-    if policy.get("schema") != 2:
-        raise PreflightError(f"policy at {POLICY_PATH}: schema must be 2")
+    if policy.get("schema") != 3:
+        raise PreflightError(f"policy at {POLICY_PATH}: schema must be 3")
     restrictions = policy.get("restrictions")
     if not isinstance(restrictions, str) or not re.fullmatch(
         r"no_[a-z_,]*", restrictions
@@ -500,6 +528,76 @@ def _policy() -> dict:
         if pkg in seen:
             raise PreflightError(f"policy at {POLICY_PATH}: duplicate pkg {pkg!r}")
         seen.add(pkg)
+    critical = policy.get("critical")
+    if not isinstance(critical, list) or not critical:
+        raise PreflightError(
+            f"policy at {POLICY_PATH}: critical must be a non-empty list"
+        )
+    seen_critical: set[str] = set()
+    for i, entry in enumerate(critical):
+        if not isinstance(entry, dict):
+            raise PreflightError(
+                f"policy at {POLICY_PATH}: critical[{i}] must be an object"
+            )
+        unknown = set(entry) - {"pkg", "name", "show_icon", "note"}
+        if unknown:
+            raise PreflightError(
+                f"policy at {POLICY_PATH}: critical[{i}] has unknown keys "
+                f"{sorted(unknown)!r}"
+            )
+        pkg = entry.get("pkg")
+        if not isinstance(pkg, str) or not pkg:
+            raise PreflightError(
+                f"policy at {POLICY_PATH}: critical[{i}].pkg must be a non-empty string"
+            )
+        name = entry.get("name")
+        if not isinstance(name, str) or not name:
+            raise PreflightError(
+                f"policy at {POLICY_PATH}: critical[{i}].name must be a "
+                "non-empty string"
+            )
+        if type(entry.get("show_icon")) is not bool:
+            raise PreflightError(
+                f"policy at {POLICY_PATH}: critical[{i}].show_icon must be "
+                "a strict bool"
+            )
+        if "note" in entry and not isinstance(entry["note"], str):
+            raise PreflightError(
+                f"policy at {POLICY_PATH}: critical[{i}].note must be a string"
+            )
+        if pkg in seen_critical:
+            raise PreflightError(f"policy at {POLICY_PATH}: duplicate pkg {pkg!r}")
+        seen_critical.add(pkg)
+    seen_blocked: set[str] = set()
+    if "blocked" in policy:
+        blocked = policy.get("blocked")
+        if not isinstance(blocked, list):
+            raise PreflightError(f"policy at {POLICY_PATH}: blocked must be a list")
+        for i, blocked_app in enumerate(blocked):
+            if not isinstance(blocked_app, dict):
+                raise PreflightError(
+                    f"policy at {POLICY_PATH}: blocked[{i}] must be an object"
+                )
+            pkg = blocked_app.get("pkg")
+            if not isinstance(pkg, str) or not pkg:
+                raise PreflightError(
+                    f"policy at {POLICY_PATH}: blocked[{i}].pkg must be a "
+                    "non-empty string"
+                )
+            if pkg in seen_blocked:
+                raise PreflightError(f"policy at {POLICY_PATH}: duplicate pkg {pkg!r}")
+            seen_blocked.add(pkg)
+    overlap = sorted(seen & seen_critical)
+    if overlap:
+        raise PreflightError(
+            f"policy at {POLICY_PATH}: apps and critical overlap: {', '.join(overlap)}"
+        )
+    overlap = sorted((seen | seen_critical) & seen_blocked)
+    if overlap:
+        raise PreflightError(
+            f"policy at {POLICY_PATH}: apps/critical and blocked overlap: "
+            f"{', '.join(overlap)}"
+        )
     return policy
 
 

@@ -1,6 +1,6 @@
 # Android D0 debloat runbook (Phase D0)
 
-Operator procedure. Run it by hand with the phone attached; an agent must not execute `apply` or `promote`.
+Operator procedure. Run it by hand with the phone attached; an agent must not execute `apply`, `promote`, or `set-default-sms`.
 
 ## Contents
 
@@ -21,7 +21,10 @@ Self-contained. Does not depend on the gitignored planning tree. Applies only to
 ## Invariants
 
 - Allowlist only: nothing removed unless listed in `etc/mdm/policy/debloat.json`.
-- Critical denylist refused unconditionally (SystemUI, Settings, PackageInstaller, permission controllers, telephony/IMS/RIL, Bluetooth, NFC, keychain, shell, external storage, MTP, managed provisioning, current home/IME/dialer/SMS handler, any device admin).
+- `etc/mdm/policy/policy.json` `blocked` lists packages that must never be allowlisted. It is a repo-side deny list, not a Headwind blacklist. `python3 lib/67-mdm-provision.py --enroll`, when policy sync is approved, unlinks those packages. Blocking does not prevent Play Store reinstall; `etc/mdm/policy/debloat.json` handles removal.
+- The agent default-denies every app not in the desired allowlist — `apps ∪ critical` (46 entries at schema 3): omitted apps are denied, not merely unlisted.
+- Policy `critical` (schema 3, 22 entries) is protected **and** allowlisted: each entry is infrastructure that must stay linked (`keep_system`, `action` 1) so the agent never denies it, and debloat refuses it. Disambiguation: debloat's own "critical" refusal list is a different concept from the policy `critical` field — `tools/debloat.py` now derives its refusal set from `policy.json` `critical[].pkg` through the shared loader and fails closed if that field is missing or invalid; role holders and device admins are refused independently. (`debloat.json` itself has no `critical` field.) Deliberate exception: `com.google.android.permissioncontroller` (Google) is in `blocked`, not `critical` — it hosts the permission/role/default-apps UI, now locked down (see its `blocked` reason in `policy.json`); its AOSP twin `com.android.permissioncontroller` stays critical.
+- Critical denylist refused unconditionally (SystemUI, Settings, PackageInstaller, `com.android.permissioncontroller` (AOSP), telephony/IMS/RIL, Bluetooth, NFC, keychain, shell, external storage, MTP, managed provisioning, current home/IME/dialer/SMS handler, any device admin). The Google permission controller is deliberately absent from this refusal list: it stays installed and is only blocked agent-side via `blocked`.
 - Tier 3 never acted on. Tier 2 disable-first, promote only after a clean reboot.
 - `no_safe_boot` is set → no safe mode; a boot wedge costs a factory reset + re-enroll. May be cleared by a factory reset — re-check after OOBE.
 - Do not touch `no_safe_boot`, OTA (`com.transsion.systemupdate`), Play (`com.android.vending`), LocalSend (`org.localsend.localsend_app`), Denet (`pro.denet.storage`), `com.google.android.ims`, `com.scorpio.securitycom`.
@@ -39,15 +42,16 @@ Self-contained. Does not depend on the gitignored planning tree. Applies only to
 1. `adb devices -l` shows one device. If empty but USB enumerates, run `adb kill-server && adb start-server`, re-seat cable, unlock phone.
 2. Phone unlocked, battery adequate.
 3. Pre-enrollment mode accepted: agent may be absent; verify ADB device + fingerprint instead. (Post-enrollment batches require agent green.)
-4. `debloat check` exits 0 (fingerprint + role + manifest validation).
-5. `debloat plan` exits 0 and prints one line per Tier 1 + Tier 2 entry, each tagged `[batch N]`.
+4. `debloat set-default-sms com.truecaller --user 0 --yes` exits 0; `adb shell dumpsys role` shows `SMS` holder `com.truecaller`, not Google Messages.
+5. `debloat check` exits 0 (fingerprint + role + manifest validation).
+6. `debloat plan` exits 0 and prints one line per Tier 1 + Tier 2 entry, each tagged `[batch N]`.
 
 ## Batch table
 
 | batch | focus |
 |---|---|
 | 0 | canary (YouTube) |
-| 1 | all Tier 1 except canary and Chrome (65) |
+| 1 | all Tier 1 except canary and Chrome (66) |
 | 2 | all Tier 2, disable-first (29) |
 | 3 | Chrome (alone, last) |
 
@@ -77,7 +81,7 @@ On failure: `debloat apply` stops at the first failing package and prints the ma
 
 Deferred during this end-to-end reorder test. Tier 2 stays disabled (accepted D0 end state). If ever run, only after a clean reboot following batch 2:
 
-```
+```text
 debloat promote --batch 2 --confirm-clean-reboot --yes
 ```
 
@@ -86,13 +90,15 @@ Promotes disabled Tier-2 entries to `pm uninstall --user <N>` (default 0).
 ## Final enrollment (after D0)
 
 1. `python3 lib/66-mdm-baseline.py --verify` (exit 0) — baseline gate before any device step.
-2. `python3 lib/67-mdm-provision.py --ensure-channel` (exit 0; both forwards green).
-3. `python3 lib/67-mdm-provision.py --ensure-device` (exit 0; admin password only if prompted).
-4. `python3 lib/67-mdm-provision.py --enroll` (owner confirms prompts; poll gate green ≤120s). This syncs `policy.json` to the server configuration before the later device-owner gates / device-owner handoff (earlier phone-side steps — APK staging, channel setup/apply, and init-payload acquisition — precede the sync).
+2. `python3 lib/67-mdm-provision.py --enroll` (owner confirms prompts; poll gate green ≤120s). Prerequisites as needed: `--ensure-channel` (exit 0; both forwards green) and `--ensure-device` (exit 0; admin password only if prompted). This syncs `policy.json` to the server configuration before the later device-owner gates / device-owner handoff (earlier phone-side steps — APK staging, channel setup/apply, and init-payload acquisition — precede the sync).
+3. Ark deploy: `./install.py --only 60,61`.
+4. `ark enable`.
 5. `python3 lib/67-mdm-provision.py --verify` (exit 0) + `debloat check`/`verify` (exit 0).
 6. Console proof: device last-sync fresh; managed launcher pinned; removed whitelisted apps stay absent.
 
-If a policy-sync step fails, establish whether it stopped before or after writes (`_apply_links` / restrictions PUT) before deciding on rollback — a failure at the read-only `_catalog` GET needs none. Once the fix passes acceptance verification, re-run step 1 (expect 0), then step 4 as `python3 lib/67-mdm-provision.py --enroll` (prompts for admin login and password). If the device row or cached QR key has since been removed, run step 3 (`--ensure-device`) first. A failure after writes must not be assumed read-only.
+If a policy-sync step fails, establish whether it stopped before or after writes (`_apply_links` / restrictions PUT) before deciding on rollback — a failure at the read-only `_catalog` GET needs none. Once the fix passes acceptance verification, re-run step 1 (expect 0), then step 2 as `python3 lib/67-mdm-provision.py --enroll` (prompts for admin login and password). If the device row or cached QR key has since been removed, run `--ensure-device` first. A failure after writes must not be assumed read-only.
+
+**Never deploy `policy.json` alone.** An old `lib/67` reads only `apps` (schema 2) and will unlink the 19 critical links that entered `critical` at schema 3. Deploy `policy.json` and `lib/67-mdm-provision.py` together, in the order above.
 
 ## Recovery
 
@@ -102,6 +108,11 @@ The runner keeps no restore script and has no `rollback` subcommand. Revert by h
 2. Tier 2: `adb shell pm enable --user 0 <pkg>`.
 3. `applied.tsv` records what changed.
 4. Last resort: factory reset → re-enroll (Path A, rehearsed 2026-11-16). ADB stays on (D13).
+
+Policy-critical recovery:
+
+- **Schema skew** (old `67` + new `policy.json`, or a validator rejecting `critical`): stop. Do not re-run enrollment with mismatched code. Deploy matching `lib/67-mdm-provision.py` + `policy.json` together, re-run `python3 lib/66-mdm-baseline.py --verify`, then `python3 lib/67-mdm-provision.py --enroll` (fix-forward) to relink.
+- **Critical package unlinked** (agent denies a `critical` package, e.g. after a partial sync): re-link it in the Headwind console, or fix-forward with `python3 lib/67-mdm-provision.py --enroll` to restore the full 46-entry desired allowlist; then confirm console proof (step 6 above). A partial sync leaves some links missing — do not assume the sync was atomic.
 
 ## Troubleshooting
 
