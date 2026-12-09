@@ -148,7 +148,7 @@
     },
     "explore": {
       "mode": "subagent",
-      "model": "opencode/seaglass-alpha-free#max",
+      "model": "opencode/muse-ember-1.1-free#max",
       "permissions": [
         { "action": "external_directory", "resource": "*", "effect": "allow" },
         { "action": "external_directory", "resource": "/tmp", "effect": "deny" },
@@ -161,7 +161,7 @@
     },
     "general": {
       "mode": "subagent",
-      "model": "opencode/seaglass-alpha-free#max",
+      "model": "opencode/muse-ember-1.1-free#max",
       "permissions": [
         { "action": "external_directory", "resource": "*", "effect": "allow" },
         { "action": "external_directory", "resource": "/tmp", "effect": "deny" },
@@ -290,22 +290,6 @@
               "quantizations": ["fp8"]
             }
           }
-        }
-      }
-    },
-    // coarena.ai — free daily allowance, no card, 30 RPM / 2 concurrent.
-    // Key is /connect-managed (auth.json), no settings.apiKey (litellm precedent).
-    // Privacy: prompts are retained in Coarena datasets — non-sensitive work only.
-    "coarena": {
-      "package": "aisdk:@ai-sdk/openai-compatible",
-      "name": "Coarena",
-      "settings": {
-        "baseURL": "https://coarena.ai/api/v1"
-      },
-      "models": {
-        "gpt-6-luna": {
-          "name": "GPT-6 Luna [coarena]",
-          "limit": { "context": 1050000, "input": 922000, "output": 128000 }
         }
       }
     }
