@@ -678,8 +678,12 @@ def plan_enable(
     )
 
 
-def cmd_enable() -> None:
+def cmd_enable(*, plan: bool = False) -> None:
     """Transactional focused-mode entry (ark-enable-flow.md)."""
+    if plan:
+        p = plan_enable(_get_user())
+        print(p.report.render())
+        sys.exit(p.report.exit_code)
     try:
         _run_enable()
     except ArkError as e:

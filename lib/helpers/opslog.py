@@ -74,6 +74,7 @@ _logger: logging.Logger | None = None
 _component = ""
 _secrets: set[str] = set()
 _current_step: str | None = None
+_null_sink = False
 _lock = threading.RLock()
 
 # ── Silent placeholder logger ─────────────────────────────────────────────────
@@ -317,7 +318,7 @@ def configure(
         (install transcript: dirs 0755, file 0644, explicit chmod
         independent of umask, never chown to root).
     """
-    global _logger, _component
+    global _logger, _component, _null_sink
 
     terminal_level = _normalize_level(terminal_level)
     file_level = _normalize_level(file_level)
@@ -360,6 +361,32 @@ def configure(
 
         _logger = lg
         _component = component
+        _null_sink = False
+        return lg
+
+
+def configure_null(component: str = "", logger: str = "linuxsetup") -> logging.Logger:
+    """Null sink: every logging helper becomes a no-op (data() included).
+
+    For read-only runs (ark enable --dry-run) that must not create or
+    truncate any real log file or directory. Closes any handlers a prior
+    configure() installed; a later configure() restores real sinks.
+    """
+    global _logger, _component, _current_step, _null_sink
+
+    with _lock:
+        lg = logging.getLogger(logger)
+        lg.setLevel(1)
+        lg.propagate = False
+        for h in list(lg.handlers):
+            lg.removeHandler(h)
+            h.close()
+        lg.addHandler(logging.NullHandler())
+
+        _logger = lg
+        _component = component
+        _current_step = None
+        _null_sink = True
         return lg
 
 
@@ -382,6 +409,8 @@ def data(msg: object, *args: object) -> None:
     Tables, listings and per-item results. A bare print() is never correct for
     these: it would skip the file record and the secret scrubber.
     """
+    if _null_sink:
+        return
     text = str(msg) % args if args else str(msg)
     for secret in _secrets:
         if secret in text:

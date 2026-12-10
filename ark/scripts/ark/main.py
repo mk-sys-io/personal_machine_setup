@@ -25,7 +25,12 @@ def main() -> None:
     )
     parser.add_argument("--version", action="version", version=f"ark {ARK_VERSION}")
     subs = parser.add_subparsers(dest="command")
-    subs.add_parser("enable", help="Enable focused mode")
+    enable_parser = subs.add_parser("enable", help="Enable focused mode")
+    enable_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the read-only enable plan and exit (no changes)",
+    )
     subs.add_parser("disable", help="Disable focused mode")
     subs.add_parser("abort", help="Roll back an incomplete enable (snapshot restore)")
     logs_parser = subs.add_parser("logs", help="Show command logs")
@@ -63,8 +68,14 @@ def main() -> None:
 
     # TTY gate (after parse so --help works headless): interactive commands
     # need a terminal; `logs` and `status` are read-only and are the headless
-    # post-mortem / status tools, so they are exempt.
-    if args.command not in ("logs", "status") and not sys.stdin.isatty():
+    # post-mortem / status tools, so they are exempt. `enable --dry-run` is
+    # read-only too, so it is exempt; plain `enable` is not.
+    enable_dry_run = args.command == "enable" and getattr(args, "dry_run", False)
+    if (
+        args.command not in ("logs", "status")
+        and not enable_dry_run
+        and not sys.stdin.isatty()
+    ):
         print("Error: ark requires an interactive terminal", file=sys.stderr)
         sys.exit(2)
 
@@ -91,15 +102,26 @@ def _dispatch(args: argparse.Namespace) -> None:
     if args.command == "status":
         sys.exit(cmd_status(args))
 
-    opslog.configure("ark", file=f"{ARK_DATA_DIR}/logs/{args.command}.log", mode="w")
-    # Label the cask SIGTERM/failure session path with the real command —
-    # cask.lib defaults to "cask", which would write a mismatched
-    # `END cask: FAILED` into disable.log (prompt_duration cancels,
-    # import-time signal handler).
-    lib.set_component(args.command)
-    opslog.session(args.command)
+    # `enable --dry-run` is read-only: configure the null sink instead, so
+    # no log file is created or truncated and no session is opened.
+    enable_dry_run = args.command == "enable" and getattr(args, "dry_run", False)
+    if enable_dry_run:
+        opslog.configure_null()
+    else:
+        opslog.configure(
+            "ark", file=f"{ARK_DATA_DIR}/logs/{args.command}.log", mode="w"
+        )
+        # Label the cask SIGTERM/failure session path with the real command —
+        # cask.lib defaults to "cask", which would write a mismatched
+        # `END cask: FAILED` into disable.log (prompt_duration cancels,
+        # import-time signal handler).
+        lib.set_component(args.command)
+        opslog.session(args.command)
     try:
-        {"enable": cmd_enable, "disable": cmd_disable}[args.command]()
+        if args.command == "enable":
+            cmd_enable(plan=enable_dry_run)
+        else:
+            cmd_disable()
     except KeyboardInterrupt:
         print("\nCancelled.", file=sys.stderr)
         opslog.end_session(args.command, "CANCELLED")
