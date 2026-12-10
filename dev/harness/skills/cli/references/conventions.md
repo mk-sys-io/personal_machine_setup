@@ -12,7 +12,7 @@ outside the tool's tier is not a finding.
 | `-h`, `--help`; each subcommand `-h` | I S P | exit 0, usage on stdout; one-line `help=` in parent, same string as `description=` when both are set; imperative, lowercase, no period |
 | unknown flag, abbreviated flag, or unknown subcommand (run) | I S P | exit 2, usage on stderr; abbreviations rejected |
 | `--version` | S P | string, exit 0. `I`: optional, and only if derived (`git describe`) — never hand-maintained |
-| help length | I S P | one screen, one runnable example |
+| help length | I S P | one screen, one runnable example; no usage block in module docstring |
 | every flag has a long form; `-f`, `--flag`, `--flag=value`, `--` | I S P | yes; a flag with a default states it as `(default: X)`, with units |
 | subcommand naming; hidden commands | I S P | one scheme, kebab-case; none hidden; one noun per concept across help, errors, docs |
 | required args | I S P | visible in help; none on the common path |
@@ -27,10 +27,10 @@ outside the tool's tier is not a finding.
 | colour | S P | off when piped; honors `NO_COLOR`, `TERM=dumb`. `I`: only if it emits colour |
 | piped stdout, closed reader (run) | S P | no ANSI, no spinner, no truncation surprises; no traceback when the reader closes (`tool list \| head -1`) |
 | prompt text / accepted answers | I S P | `[y/N]`, Enter aborts, `y` and `yes`; a value prompt shows its default (`Name [alice]:`) and Enter takes it, no prose in the prompt; the prompt default equals the `--help` default |
-| stdin not a TTY (run) | I S P | no prompt; exit 2 with the re-run line |
+| stdin not a TTY (run) | I S P | no prompt; exit 2 with the re-run line; EOF handled |
+| delegated child that may prompt | I S P | documented non-interactive mode, or TTY-inherited stdio while wrapper waits/reaps; PTY relay only via maintained tool when capture/logging required; auto-answer (`expect`) last resort with per-prompt timeout and fail/handoff on surprise; never inherited prompts contaminating `--json`; no TTY timeout unless per-operation policy |
 | non-interactive override | I S P | `--yes` is the documented path; an env var is a CI convenience only |
 | `--no-input` | S P | fails instead of prompting |
-| TTY guard | I S P | `isatty` / `[ -t 0 ]`, EOF handled |
 | error shape, prefix, concrete paths | I S P | what failed, why, how to fix; `error:`/`warning:` |
 | stack traces | S P | only behind `--debug` |
 | mutating verb; destructive confirmation; `--dry-run` | I S P | explicit verb; the confirmation names the target and what is lost; confirm or `--yes`, refuse without TTY; real code path, zero writes |

@@ -8,13 +8,13 @@ The interface rules are in `conventions.md`; only the mechanisms differ.
 | parser | `argparse` (default); Click/Typer per `SKILL.md`; `parents=[common]`; `metavar=` on subparsers; `allow_abbrev=False` on the main parser and every `add_parser` (it does not inherit) | `while [ $# -gt 0 ]; do case $1 in …` (long flags); `getopts` short-only |
 | exit | `return int` from `main`, `sys.exit(main())`; `typer.Exit(code=N)` / `ctx.exit(N)` | explicit `exit N`; `local rc=$?` after a call you must inspect |
 | SIGINT / SIGPIPE | `KeyboardInterrupt` (`BaseException`); Click→1 + `Aborted!`, Typer→silent 130: set 130; SIGPIPE: `signal.signal(signal.SIGPIPE, signal.SIG_DFL)` at startup | `trap 'exit 130' INT TERM`, `trap cleanup EXIT`; SIGPIPE already dies 141 silently |
-| prompt | `input()` + `EOFError`; `typer.confirm`/`click.confirm` still need the `isatty` guard; write the prompt to stderr yourself — `input()`'s prompt goes to stdout | `read -r` + `\|\| rc=$?`; never `read -p` under `sh` |
+| prompt | `input()` + `EOFError`; `typer.confirm`/`click.confirm` still need the `isatty` guard; write the prompt to stderr yourself — `input()`'s prompt goes to stdout; delegated child: unredirected `subprocess.run` inherits; `capture_output`/PIPE hides prompts, `timeout=` kills; PTY relay only via maintained tool, never log input | `read -r` + `\|\| rc=$?`; never `read -p` under `sh`; unredirected child inherits; pipe/`$(...)` loses TTY |
 | JSON | `json.dumps` | `jq -n` if present, else a pre-serialized `printf` |
 | colour | `isatty` + `NO_COLOR` | `[ -t 1 ]` + `${NO_COLOR:-}` |
 | secrets | `getpass`, guarded — unguarded with no TTY it warns, prints a traceback, then `EOFError` | `read -rs` |
 | sudo | `subprocess.run(["sudo", *cmd])`, `-n` when no tty; `SUDO_UID`/`SUDO_GID` | `sudo -- "$@"`, `sudo -n` when no tty; `${SUDO_UID:-}` |
 | lint | `python-lint` | `shellcheck` |
-| probes | `grep -n 'add_parser\|allow_abbrev\|BrokenPipeError\|input(\|json.dumps\|return [0-9]\|XDG_STATE_HOME\|NO_COLOR\|geteuid\|SUDO_UID' tools/*.py` | `grep -n '\[ -t 0 \]\|trap\|read -r\|printf\|id -u\|SUDO_UID' tools/*.sh` |
+| probes | `grep -n 'add_parser\|allow_abbrev\|BrokenPipeError\|input(\|json.dumps\|return [0-9]\|XDG_STATE_HOME\|NO_COLOR\|geteuid\|SUDO_UID\|subprocess\|Popen\|capture_output\|timeout=' tools/*.py` | `grep -n '\[ -t 0 \]\|trap\|read -r\|printf\|id -u\|SUDO_UID' tools/*.sh` |
 
 ## Gotchas
 

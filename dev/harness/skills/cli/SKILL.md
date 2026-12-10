@@ -11,13 +11,14 @@ description: Load before creating, changing, or auditing a command-line tool's i
 - ≥2 actions on one noun ⇒ subcommands. Otherwise flags. One grammar only, kebab-case.
 - Defaults cover the common path; no required flag for it.
 - Mutating verbs are explicit (`apply`, `destroy`); default is read-only, or `--dry-run` that runs the real path. A mutator takes one exclusive `flock` on shared state before its first read-modify-write, after any self-elevation, and holds it until exit; a concurrent run exits 1 naming the holder. Read-only subcommands never lock.
+- Delegating to a prompting child: prefer its documented non-interactive mode; otherwise at a TTY inherit stdio — never capture/pipe — with no timeout by default. A timeout kills the child, so any bound is per-operation policy.
 - Start from `references/cli.py` (stdlib argparse) or `references/cli.sh`; do not hand-roll a parser. Lint: `python-lint` / `shellcheck`.
 - Click/Typer only where the codebase already uses it or the tool is packaged with the dependency declared; never in installers, bootstrap, or recovery paths.
 
 ## Audience
 
 - One question sets the tier — does anything you don't control run it? `internal` (default; run by hand, by you) → `shared` (cron, systemd, a script or another person consumes it) → `published` (someone else installs it, or its output is a contract).
-- Promote when the first consumer appears. The tier gates every rule in `references/conventions.md`.
+- Promote when the first consumer appears.
 - Modules driven by `install.py` are not CLIs: their 0/1/2/3 contract is `lib/README.md`'s.
 
 ## Audit
@@ -40,6 +41,5 @@ Universal at every CLI tier:
 - stdout = data only; stderr = logs, progress, prompts, errors. `--json` ⇒ one document on stdout.
 - 0 ok · 1 operational failure · 2 usage · 130 SIGINT. Never 0 after an error.
 - Every flag has a long form; `-h`/`--help` always; `--version`, if present, is parse-only: exit 0 unprivileged, even for a root-only tool; `--version`/`--json` are not universal.
-- No usage block in the module docstring — cite `--help`.
 
 Tiered rules: `references/conventions.md` · language mechanics: `references/mechanics.md`.
