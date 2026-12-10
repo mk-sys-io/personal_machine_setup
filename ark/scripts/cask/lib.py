@@ -252,6 +252,7 @@ def prompt_duration() -> str:
     print("  5) 3 days", file=sys.stderr)
     print("  6) 7 days", file=sys.stderr)
     print("  7) Custom (e.g. 30m, 4h, 7d)", file=sys.stderr)
+    print("  Enter = cancel", file=sys.stderr)
     try:
         choice = input().strip()
     except KeyboardInterrupt:

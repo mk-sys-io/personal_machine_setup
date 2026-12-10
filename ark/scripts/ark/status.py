@@ -239,6 +239,12 @@ def cmd_status(args: argparse.Namespace) -> int:
     now = int(time.time())
     checked_at = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(now))
     user = _get_user()
+    use_color = (
+        sys.stdout.isatty()
+        and not args.plain
+        and "NO_COLOR" not in os.environ
+        and os.environ.get("TERM") != "dumb"
+    )
 
     try:
         current_mode = mode.read()
@@ -257,7 +263,7 @@ def cmd_status(args: argparse.Namespace) -> int:
             None,
             {"pass": 0, "warn": 0, "fail": 1, "info": 0},
             checked_at=checked_at,
-            color=sys.stdout.isatty() and not args.plain,
+            color=use_color,
         )
         return 1
 
@@ -821,7 +827,7 @@ def cmd_status(args: argparse.Namespace) -> int:
             transition,
             summary,
             checked_at=checked_at,
-            color=sys.stdout.isatty() and not args.plain,
+            color=use_color,
         )
     return 1 if summary["fail"] else 0
 

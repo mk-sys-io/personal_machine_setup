@@ -72,6 +72,26 @@ _PLAN_CHECK_ERRORS: tuple[type[Exception], ...] = (
     immutable_lib.ImmutableError,
 )
 
+# Gate names emitted by preflight.report() (excluding its "preflight"
+# pseudo-result, whose detail is the whole message, as preflight.run()
+# raised it verbatim).
+_PREFLIGHT_GATE_NAMES = frozenset(
+    {
+        "config",
+        "device-row",
+        "payload",
+        "restrictions",
+        "app-links",
+        "adb-serial",
+        "device-owner",
+        "user-restrictions",
+        "home-launcher",
+        "last-update",
+        "channel",
+        "vendor-enforcement",
+    }
+)
+
 
 def _battery_capacity() -> int | None:
     """Percent (0-100) of the first battery found; None when none present."""
@@ -690,6 +710,12 @@ def cmd_enable(*, plan: bool = False) -> None:
             first_fail = next(
                 stage for stage in p.report.stages if stage.status == "FAIL"
             )
+            if first_fail.name in _PREFLIGHT_GATE_NAMES:
+                fail_session(
+                    "enable",
+                    f"Headwind preflight failed at gate '{first_fail.name}'\n"
+                    "  Fix the failing gate above, then re-run: sudo ark enable",
+                )
             fail_session("enable", first_fail.detail)
         else:
             _run_enable(p)
@@ -719,9 +745,38 @@ def _run_enable(plan: EnablePlan) -> None:
     user = _get_user()
     tle_bin = plan.tle_path or ""
 
+    # Phase-1 success lines (pre-plan live order/wording): plan_enable
+    # already ran these checks, so emit the lines without re-running any.
+    # Battery is omitted — _gate_battery() already logged during planning.
+    opslog.set_step("Preflight")
+    counts = netmgr.blocklist.manage.blocklist_counts()
+    opslog.ok("ark data dir present")
+    opslog.ok("scripts executable")
+    opslog.ok("blocklist.dnsmasq.conf present")
+    opslog.ok(
+        f"blocklist ready: custom {counts['custom']}, "
+        f"upstream {counts['upstream']} ({counts['sources']} sources), "
+        f"exemptions {counts['exemptions']}, generated {counts['generated']} domains"
+    )
+    opslog.ok("no conflicting package managers")
+    opslog.ok("no VPN artifacts detected")
+    opslog.ok("no active tunnel interfaces")
+    drift_stage = next(
+        (stage for stage in plan.report.stages if stage.name == "package-drift"),
+        None,
+    )
+    if drift_stage is not None and drift_stage.detail.startswith(
+        "kernel rollover exempted: "
+    ):
+        exempted = drift_stage.detail.removeprefix("kernel rollover exempted: ")
+        opslog.warn(f"kernel rollover exempted from drift gate: {exempted}")
+    else:
+        opslog.ok("no package drift since last baseline")
+    opslog.ok("network + credential prerequisites pass")
+    opslog.ok("timeshift ark-exclusive")
+
     # ── Phase 2 — Confirmations + snapshot + state file ───────────────────────
     opslog.set_step("Impact confirmation")
-    counts = netmgr.blocklist.manage.blocklist_counts()
     print("\n  Enable Focus Mode\n", file=sys.stderr)
     print("  State: unrestricted -> focused\n", file=sys.stderr)
     print("  This will:", file=sys.stderr)
@@ -768,10 +823,13 @@ def _run_enable(plan: EnablePlan) -> None:
         print("  1) Proceed", file=sys.stderr)
         print("  2) Change encryption time", file=sys.stderr)
         print("  3) Abort", file=sys.stderr)
+        print("  Enter = 3) Abort", file=sys.stderr)
         print("  Choice: ", end="", file=sys.stderr)
         try:
             choice = input().strip()
         except EOFError:
+            choice = "3"
+        if not choice:
             choice = "3"
         if choice == "1":
             break

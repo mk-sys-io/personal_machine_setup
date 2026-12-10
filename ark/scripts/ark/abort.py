@@ -137,21 +137,24 @@ def verify_snapshot(snapshot_id: str) -> None:
         opslog.ok(f"Snapshot {snapshot_id} present in timeshift list")
         return
 
-    opslog.warn(f"Snapshot {snapshot_id} not listed by timeshift — raw list follows")
-    for line in result.stdout.splitlines():
-        opslog.raw(line)
-
     backup_root = _backup_root(result.stdout)
     disk_name = snapshot_id.replace(" ", "_").replace(":", "-")
     if backup_root is None or not (backup_root / disk_name).is_dir():
-        raise AbortError(
+        message = (
             f"recorded snapshot {snapshot_id} was already deleted — abort "
             "refused (no rollback target)"
         )
-    raise AbortError(
-        f"snapshot {snapshot_id} found on disk but not in `timeshift --list` "
-        "— abort refused; inspect timeshift manually"
-    )
+    else:
+        message = (
+            f"snapshot {snapshot_id} found on disk but not in `timeshift --list` "
+            "— abort refused; inspect timeshift manually"
+        )
+    # Verdict first, then the raw list as evidence.
+    opslog.error(message)
+    opslog.warn(f"Snapshot {snapshot_id} not listed by timeshift — raw list follows")
+    for line in result.stdout.splitlines():
+        opslog.raw(line)
+    raise AbortError(message)
 
 
 # ── Fail-closed gates ─────────────────────────────────────────────────────────

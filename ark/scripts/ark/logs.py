@@ -24,17 +24,15 @@ def cmd_logs(args: argparse.Namespace) -> None:
                 continue
             found = True
             stat = path.stat()
-            mtime = time.strftime("%Y-%m-%d %H:%M:%S",
-                                  time.localtime(stat.st_mtime))
+            mtime = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stat.st_mtime))
             print(f"{name:<8} {path}  ({stat.st_size} bytes, {mtime})")
         if not found:
-            print("No ark command logs yet — run: ark enable / ark disable "
-                  "/ ark abort")
+            print("No ark command logs yet — run: ark enable / ark disable / ark abort")
         return
 
     path = logs_dir / f"{args.log_cmd}.log"
     if not path.is_file():
-        sys.exit(f"Error: no {args.log_cmd}.log yet — run: ark {args.log_cmd}")
+        sys.exit(f"error: no {args.log_cmd}.log yet — run: ark {args.log_cmd}")
     try:
         sys.stdout.write(path.read_text())
     except OSError as e:

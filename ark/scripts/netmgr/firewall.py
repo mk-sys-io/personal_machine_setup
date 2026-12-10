@@ -88,7 +88,7 @@ def validate(mode: str) -> list[str]:
     try:
         run(["nft", "-c", "-f", NFTABLES_CONF], check=True)
     except Exception as e:  # noqa: BLE001 — surface all failure modes
-        errors.append(f"nft -c -f failed: {e}")
+        errors.append(f"nftables validation failed: {e}")
     from .dns import _build_config
     from .guards import PrereqError, check_allowlist_nonempty
 

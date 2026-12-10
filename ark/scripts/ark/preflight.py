@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -117,7 +118,10 @@ def _gate_line(result: GateResult) -> None:
     # The preflight pseudo-result is re-raised by run(), never a GATE line.
     if result.name == "preflight":
         return
-    print(f"GATE {result.name:<20} {result.status:<10} {result.detail}")
+    print(
+        f"GATE {result.name:<20} {result.status:<10} {result.detail}",
+        file=sys.stderr,
+    )
 
 
 def report(
