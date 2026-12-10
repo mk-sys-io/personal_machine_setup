@@ -11,7 +11,7 @@ state — distractions blocked, root password casked, sudo group removed). The
 `ark` is **root-required**: every subcommand checks `os.geteuid() == 0` after
 argument parsing (`Error: ark requires root … Run: sudo ark <command>`).
 Only `--help` / `--version` work unprivileged. There is no `ark lock`
-command, and `ark abort` has no confirmation-skip flag. `ark` is `ARK_VERSION=2.0.0`.
+command, and `ark abort` has no confirmation-skip flag.
 
 ---
 
@@ -20,6 +20,21 @@ command, and `ark abort` has no confirmation-skip flag. `ark` is `ARK_VERSION=2.
 Run via `sudo ark` (NOPASSWD — works even after the sudo group is removed).
 On this machine `ark` is aliased to `sudo /usr/local/bin/ark`, so plain
 `ark <cmd>` works in your shell.
+
+### Rehearsal (dry run)
+
+```bash
+sudo ark enable --dry-run
+sudo ark disable --dry-run
+sudo ark abort --dry-run
+```
+
+Read-only; no prompts; TTY not required; root required; the ark mutation
+lock is still taken. Exit `0` when all checks pass, `1` when a check
+fails, `2` on usage error. `FAIL` blocks the real run; `NOT VERIFIED`
+(`F3`) means the step cannot be proven without applying it. Temp
+validator files may be created under `/tmp` and removed; no
+system/config/state mutation, no log truncation.
 
 ### `ark enable`
 
@@ -39,7 +54,8 @@ Ordered pipeline (`ark/scripts/ark/enable.py`):
    1, nothing mutated).
 3. **Final confirmation** (point of no return) — TLE duration prompt, then
    `1) Proceed` / `2) Change encryption time` / `3) Abort` (decline →
-   `CANCELLED`, exit 1).
+   `CANCELLED`, exit 1, nothing mutated — the package baseline write
+   happens only after this confirmation).
 4. **PostgreSQL quiesce** — stop `postgresql@17-main`, verify inactive.
 5. **Snapshot** — Timeshift snapshot `ark-N`; write `enable.json`; journal
    `armed`.
@@ -88,25 +104,29 @@ Ordered pipeline (`ark/scripts/ark/disable.py`):
 
 1. **Preflight** + mode read; refuse `locked`; notice stale `enable.json`.
 2. **TLE gate**.
-3. **Cask verification** — `cask_system.decrypt_credentials(system.cask)`;
+3. **Confirmation** — `Proceed? [y/N]` (restore sudo, unlock ADB, reset
+   root password, reset Headwind admin, unrestricted network, reboot;
+   default No; decline → `CANCELLED`, exit 1, nothing mutated). Cask
+   decryption (`decrypt_credentials`) happens only after this confirmation.
+4. **Cask verification** — `cask_system.decrypt_credentials(system.cask)`;
    require `mdm_admin_password`; verify `hash(plaintext) == users.password`
    (`headwind.verify_admin_password`); fail closed on mismatch.
-4. **Sudo restore** — `adduser_sudo()` **before** root reset.
-5. **ADB host unlock** — `android_lock.unlock(user)`.
-6. **Root password reset** — `DISABLE_ROOT_PASSWORD`; verify `/etc/shadow`
+5. **Sudo restore** — `adduser_sudo()` **before** root reset.
+6. **ADB host unlock** — `android_lock.unlock(user)`.
+7. **Root password reset** — `DISABLE_ROOT_PASSWORD`; verify `/etc/shadow`
    hash changed; `chpasswd -c YESCRYPT`, `usermod -p` fallback;
    `system.cask` kept.
-7. **Headwind admin reset** — if already `DISABLE_ROOT_PASSWORD`, skip; else
+8. **Headwind admin reset** — if already `DISABLE_ROOT_PASSWORD`, skip; else
    reset + verify; `authToken` rotated; no Tomcat restart.
-8. **Network switch** — `policies.deploy_if_needed()`,
+9. **Network switch** — `policies.deploy_if_needed()`,
    `dns.configure("unrestricted")`, `firewall.apply("unrestricted")`;
    **no `wrappers.deploy`**.
-9. **Converge probes** — Headwind verify, ADB `unlocked`, sudo membership.
-10. **Mode write** — `mode.write("unrestricted")` **last** + readback; on
+10. **Converge probes** — Headwind verify, ADB `unlocked`, sudo membership.
+11. **Mode write** — `mode.write("unrestricted")` **last** + readback; on
     write/readback failure roll network + mode back to `focused`.
-11. `capture_package_baseline`.
-12. **Close gate** — `close_gate("disable-ok", …)`.
-13. **Reboot** — `reboot_with_countdown()` (never cancellable;
+12. `capture_package_baseline`.
+13. **Close gate** — `close_gate("disable-ok", …)`.
+14. **Reboot** — `reboot_with_countdown()` (never cancellable;
     `systemctl reboot`).
 
 After the reboot, run `sudo ark status` to confirm sudo is restored and the
@@ -194,10 +214,6 @@ recent `enable`/`disable`/`abort` `END` marker `(command, status)`, or
 never affect it; `1` on mode read failure (`ModeError`). With `--json`,
 **one JSON document on every status path**, including `ModeError` as
 `{"ok": false, "error": …}`. TTY-exempt.
-
-Ritual: run `sudo ark status` after each enable/disable reboot to confirm
-the transition landed, and any time you're unsure what state the machine is
-in.
 
 > `ark status` is the whole-system summary. `netmgr status` is the
 > netmgr-only view (mode + dnsmasq endpoint + allowlist/blocklist counts) —
@@ -558,9 +574,13 @@ read). The path goes to stderr and the contents to stdout, so it pipes.
 | `2` | usage error / no subcommand / non-TTY refusal / `--json`+`--verbose` / `--plain`+`--json` |
 | `130` | `SIGINT` (`CANCELLED`, not `FAILED`) |
 
-Root-only after parse. `--help` / `--version` exit 0 unprivileged.
-No-subcommand → help on stderr + `2`. `CANCELLED` ≠ `FAILED` (opslog
-session). `Nothing to abort` is a `0`. `MutationLocked` → `1` naming holder.
+- Mutators require an interactive terminal (without `--dry-run`); there
+  is no `--yes`/non-interactive mode.
+- `enable` from `focused` exits `1` by design; `disable` from
+  `unrestricted` re-converges and reboots.
+- Ark state is `/opt/ark/state` (root-owned, baked at deploy);
+  `XDG_STATE_HOME` is not used.
+- `ark --version` is derived at deploy from `git describe`.
 
 **netmgr**: `0` ok (bare `netmgr` prints help); `1` failure (incl.
 `MutationLocked`, `PrereqError`, namespace errors, `netmgr health` any
@@ -590,10 +610,9 @@ mutators (`require_root`); `stats`, `allowlist list` / `allowlist search`,
   `mode`, `sections` (`mode_and_access`, `lockdown`, `network`, `namespace`,
   `timelock`, `browser_policies`), `summary`, `ok`, `last_transition`.
   `mode_and_access`/`lockdown`/`network`/`namespace`/`browser_policies`
-  rows `{label, value, ok, hint, detail?}`; `ok` tri-state
-  (`true`/`false`/`null`); `summary` `pass`/`warn`/`fail`/`info`; `ok`
-  tri-state. `timelock` `{active, duration, expires_utc, remaining_secs,
-  state, hint?}`.
+  rows `{label, value, ok, hint, detail?}`; `summary`
+  `pass`/`warn`/`fail`/`info`. `timelock`
+  `{active, duration, expires_utc, remaining_secs, state, hint?}`.
 - `ModeError` (mode read failure): `{"ok": false, "error": …}`, exit `1`.
 - `--json` + `--verbose` rejected; `--json` + `--plain` rejected.
 - `netmgr namespace status` JSON `{namespace, veth, routing, name}`.
