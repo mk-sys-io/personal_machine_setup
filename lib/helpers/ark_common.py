@@ -267,6 +267,24 @@ def env_paths() -> dict[str, str]:
     return paths
 
 
+def _git_describe_version() -> str:
+    """`git describe --tags --always --dirty` in REPO_ROOT; `unknown` fallback."""
+    try:
+        proc = subprocess.run(
+            ["git", "describe", "--tags", "--always", "--dirty"],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=REPO_ROOT,
+        )
+    except OSError:
+        return "unknown"
+    if proc.returncode != 0:
+        return "unknown"
+    version = proc.stdout.strip()
+    return version or "unknown"
+
+
 def render_env() -> dict[str, str]:
     """Full environment for gomplate renders, including derived vars.
 
@@ -282,6 +300,8 @@ def render_env() -> dict[str, str]:
     shell) or subprocess `env=`. Must be computed in the unprivileged
     caller process — under sudo os.getuid() is 0, not the user UID the
     skuid templates need. Read lazily on each call, like env_paths().
+    ARK_VERSION is derived here from `git describe` (fallback `unknown`);
+    it is deliberately not a config.txt key.
     """
     env = dict(os.environ)
     for key, value in _load_config_values().items():
@@ -290,6 +310,7 @@ def render_env() -> dict[str, str]:
     env.setdefault(
         "TLE_FALLBACK_PATH", os.path.join(os.path.expanduser("~"), "go", "bin", "tle")
     )
+    env.setdefault("ARK_VERSION", _git_describe_version())
     return env
 
 

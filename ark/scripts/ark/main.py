@@ -18,54 +18,84 @@ from ark.status import cmd_status
 
 MUTATORS = frozenset({"enable", "disable", "abort"})
 
+EPILOG = """examples:
+  sudo ark status --json
+  sudo ark enable --dry-run
+  sudo ark abort --dry-run
 
-def main() -> None:
+mutators require an interactive terminal; there is no --yes/non-interactive mode.
+state lives in /opt/ark/state (root-owned, baked at deploy); XDG_STATE_HOME is not used.
+enable from focused exits 1 by design; disable from unrestricted re-converges and reboots."""
+
+
+def _rerun_line() -> str:
+    argv = " ".join(sys.argv[1:])
+    return f"sudo ark {argv}" if argv else "sudo ark <command>"
+
+
+def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Ark — network-mode and credential CLI"
+        description="Ark — network-mode and credential CLI",
+        epilog=EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
     )
     parser.add_argument("--version", action="version", version=f"ark {ARK_VERSION}")
     subs = parser.add_subparsers(dest="command")
-    enable_parser = subs.add_parser("enable", help="Enable focused mode")
+    enable_parser = subs.add_parser(
+        "enable", help="enable focused mode (sudo)", allow_abbrev=False
+    )
     enable_parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Print the read-only enable plan and exit (no changes)",
+        help="print the read-only enable plan and exit (no changes)",
     )
-    disable_parser = subs.add_parser("disable", help="Disable focused mode")
+    disable_parser = subs.add_parser(
+        "disable", help="disable focused mode (sudo)", allow_abbrev=False
+    )
     disable_parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Print the read-only disable plan and exit (no changes)",
+        help="print the read-only disable plan and exit (no changes)",
     )
     abort_parser = subs.add_parser(
-        "abort", help="Roll back an incomplete enable (snapshot restore)"
+        "abort",
+        help="roll back an incomplete enable (snapshot restore) (sudo)",
+        allow_abbrev=False,
     )
     abort_parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Print the read-only abort plan and exit (no changes)",
+        help="print the read-only abort plan and exit (no changes)",
     )
-    logs_parser = subs.add_parser("logs", help="Show command logs")
+    logs_parser = subs.add_parser(
+        "logs", help="show command logs (sudo)", allow_abbrev=False
+    )
     logs_parser.add_argument(
         "log_cmd",
         nargs="?",
         choices=LOG_COMMANDS,
-        help="Command whose latest run to print (default: list all)",
+        help="command whose latest run to print (default: list all)",
     )
     status_parser = subs.add_parser(
         "status",
-        help="Live system status report (mode, sudo, network, namespace, timelock)",
+        help="show live system status report (mode, sudo, network, namespace, timelock) (sudo)",
+        allow_abbrev=False,
     )
     status_parser.add_argument(
         "-v",
         "--verbose",
         action="store_true",
-        help="Per-check detail (rule counts, realpaths, raw metadata)",
+        help="show per-check detail (rule counts, realpaths, raw metadata) (default: false)",
     )
     status_flags = status_parser.add_mutually_exclusive_group()
-    status_flags.add_argument("--plain", action="store_true", help="No ANSI color")
     status_flags.add_argument(
-        "--json", action="store_true", help="Structured JSON output"
+        "--plain", action="store_true", help="disable ANSI color (default: false)"
+    )
+    status_flags.add_argument(
+        "--json",
+        action="store_true",
+        help="output structured JSON (default: false)",
     )
 
     args = parser.parse_args()
@@ -76,7 +106,9 @@ def main() -> None:
         sys.exit(2)
 
     if os.geteuid() != 0:
-        sys.exit("Error: ark requires root\n  Run: sudo ark <command>")
+        sys.exit(
+            f"error: ark requires root: not running as uid 0\nRun: {_rerun_line()}"
+        )
 
     # TTY gate (after parse so --help works headless): interactive commands
     # need a terminal; `logs` and `status` are read-only and are the headless
@@ -91,7 +123,11 @@ def main() -> None:
         and not dry_run
         and not sys.stdin.isatty()
     ):
-        print("Error: ark requires an interactive terminal", file=sys.stderr)
+        print(
+            "error: ark requires an interactive terminal: stdin is not a TTY\n"
+            f"Run: {_rerun_line()}",
+            file=sys.stderr,
+        )
         sys.exit(2)
 
     try:
@@ -101,7 +137,11 @@ def main() -> None:
         else:  # logs, status: read-only, never take the lock
             _dispatch(args)
     except MutationLocked as e:
-        sys.exit(f"Error: {e}")
+        sys.exit(
+            f"error: mutation lock held: {e}\n"
+            "Fix: wait for the running operation to finish, then re-run"
+        )
+    return 0
 
 
 def _dispatch(args: argparse.Namespace) -> None:
@@ -149,9 +189,16 @@ def _dispatch(args: argparse.Namespace) -> None:
         sys.exit(130)  # 130 = 128 + SIGINT
     except CaskError as e:
         opslog.end_session(args.command, "FAILED")
-        sys.exit(f"Error: {e}")
+        sys.exit(
+            f"error: {args.command} failed: {e}\n"
+            f"Fix: check {ARK_DATA_DIR}/logs/{args.command}.log"
+        )
     # No subcommand may return — every path exits internally. Never write a
     # fabricated OK session; fail loud so a refactor that lets a command
     # return is caught instead of silently closing "OK".
     opslog.end_session(args.command, "FAILED")
-    sys.exit(f"Error: {args.command} returned without exiting — check the log")
+    sys.exit(
+        f"error: {args.command} returned without exiting: "
+        "internal dispatch fell through\n"
+        "Fix: check the log"
+    )

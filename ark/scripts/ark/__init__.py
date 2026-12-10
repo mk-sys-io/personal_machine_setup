@@ -15,7 +15,7 @@ import opslog
 # ── Constants ─────────────────────────────────────────────────────────────────
 
 ARK_DATA_DIR = "{{ .Env.ARK_DATA_PATH }}"
-ARK_VERSION = "2.0.0"
+ARK_VERSION = "{{ .Env.ARK_VERSION }}"
 TLE_TIMEOUT = 300
 STATE_FILE = f"{ARK_DATA_DIR}/state/enable.json"
 # Abort-gate evidence. Neither file is immutable, appears in abort's
@@ -39,7 +39,7 @@ class ArkError(RuntimeError):
     """Fatal ark failure with a user-facing message.
 
     Shared by enable/disable/abort so a helper in this module (timeshift
-    listing, tombstone write) surfaces as a clean `Error: ...` in every
+    listing, tombstone write) surfaces as a clean `error: ...` in every
     caller instead of a traceback.
     """
 
@@ -76,7 +76,10 @@ def sudo_member(user: str) -> bool:
 def deluser_sudo() -> bool:
     user = os.getenv("SUDO_USER") or os.getenv("USER")
     if user is None:
-        sys.exit("Error: cannot determine current user")
+        sys.exit(
+            "error: cannot determine current user: SUDO_USER and USER are unset\n"
+            "Fix: set USER or run under sudo"
+        )
     if not _in_group(user, "sudo"):
         return True
     subprocess.run(["deluser", user, "sudo"], check=False)
@@ -86,7 +89,10 @@ def deluser_sudo() -> bool:
 def adduser_sudo() -> bool:
     user = os.getenv("SUDO_USER") or os.getenv("USER")
     if user is None:
-        sys.exit("Error: cannot determine current user")
+        sys.exit(
+            "error: cannot determine current user: SUDO_USER and USER are unset\n"
+            "Fix: set USER or run under sudo"
+        )
     if _in_group(user, "sudo"):
         return True
     subprocess.run(["adduser", user, "sudo"], check=False)

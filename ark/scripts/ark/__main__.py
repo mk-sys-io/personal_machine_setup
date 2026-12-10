@@ -5,4 +5,4 @@ import sys
 sys.path.insert(0, "{{ .Env.ARK_DATA_PATH }}/scripts")
 from ark.main import main
 
-main()
+sys.exit(main())
