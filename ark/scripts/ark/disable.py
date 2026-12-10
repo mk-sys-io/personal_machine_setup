@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import immutable_lib
@@ -30,7 +33,9 @@ from ark import (
     headwind,
     read_state,
     reboot_with_countdown,
+    sudo_member,
 )
+from ark.plan import Plan, Stage
 from ark.prompt import confirm
 
 # ── Disable helpers ───────────────────────────────────────────────────────────
@@ -38,6 +43,27 @@ from ark.prompt import confirm
 
 class _DisableError(ArkError):
     """Fatal disable failure with a user-facing message."""
+
+
+# Errors a shared check may raise and plan_disable records as FAIL instead
+# of propagating (mirrors enable's tuple: ArkError/OSError/SubprocessError/
+# ValueError/RuntimeError plus the guard, mode, cask, wrapper, and
+# immutable failures the live disable checks raise). KeyboardInterrupt
+# (BaseException) is never caught.
+_PLAN_CHECK_ERRORS: tuple[type[Exception], ...] = (
+    ArkError,
+    OSError,
+    subprocess.SubprocessError,
+    ValueError,
+    RuntimeError,
+    netmgr.guards.NetworkError,
+    netmgr.guards.PrereqError,
+    netmgr.guards.UsageError,
+    mode.ModeError,
+    CaskError,
+    netmgr.wrappers.WrapperError,
+    immutable_lib.ImmutableError,
+)
 
 
 def _shadow_root_hash() -> str | None:
@@ -55,8 +81,12 @@ def _shadow_root_hash() -> str | None:
     return None
 
 
-def _usermod_password_fallback() -> None:
-    """usermod -p <openssl -6 hash> fallback when chpasswd -c fails."""
+def hash_recovery_password() -> str:
+    """Return the openssl -6 hash of DISABLE_ROOT_PASSWORD (pure).
+
+    Only generates the hash — callers decide whether to use it
+    (_usermod_password_fallback) or discard it (plan_disable proof).
+    """
     try:
         h = subprocess.run(
             ["openssl", "passwd", "-6", "-stdin"],
@@ -77,6 +107,12 @@ def _usermod_password_fallback() -> None:
             "root password reset failed: openssl produced an empty hash\n"
             "  Recovery: sudo passwd root, then re-run: ark disable"
         )
+    return hash_
+
+
+def _usermod_password_fallback() -> None:
+    """usermod -p <openssl -6 hash> fallback when chpasswd -c fails."""
+    hash_ = hash_recovery_password()
     try:
         r = subprocess.run(
             ["usermod", "-p", hash_, "root"],
@@ -247,6 +283,259 @@ def _rollback_to_focused() -> None:
         RuntimeError,
     ) as e:
         opslog.error(f"rollback to focused failed ({e})")
+
+
+@dataclass
+class DisablePlan:
+    """Dry-run disable data collected by plan_disable alongside its Plan."""
+
+    report: Plan
+    baseline_lines: list[str]
+    tle_path: str
+    tle_gate_result: None
+
+
+def plan_disable(user: str) -> DisablePlan:
+    """Build the read-only disable plan: checks only, never mutates.
+
+    Runs the preflight gates the live path uses, records each check as
+    PASS/FAIL (FAIL detail is the exact str(e) the live path raises),
+    then records the WILL stages in _run_disable mutation order. The
+    TLE gate is the existing read-only decrypt proof; plaintext
+    credentials are never decrypted here. No opslog session is opened
+    and no mutating helper is called; a shared check may still log.
+    """
+    report = Plan()
+    baseline_lines: list[str] = []
+    tle_path = ""
+    tle_gate_result: None = None
+
+    try:
+        netmgr.guards.check_ark_data_dir()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("ark-data-dir", False, str(e))
+    else:
+        report.add_check("ark-data-dir", True)
+
+    try:
+        netmgr.guards.check_scripts()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("scripts", False, str(e))
+    else:
+        report.add_check("scripts", True)
+
+    try:
+        tle_path = netmgr.guards.find_tle()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("tle-binary", False, str(e))
+    else:
+        report.add_check("tle-binary", True, tle_path)
+
+    try:
+        current_mode = mode.read()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("mode", False, str(e))
+    else:
+        if current_mode == "locked":
+            report.add_check(
+                "mode",
+                False,
+                "cannot disable from locked mode\n"
+                "  Handled by the lock-timer expiry (locked → focused, then "
+                "re-run ark disable) or: ark abort",
+            )
+        else:
+            report.add_check("mode", True, current_mode)
+
+    try:
+        tle_gate_result = _tle_gate()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("tle-gate", False, str(e))
+    else:
+        report.add_check("tle-gate", True)
+
+    cask_path = os.path.join(lib.CASK_DIR, "system.cask")
+    try:
+        lib.gate_cred_file(cask_path)
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("cask-file", False, str(e))
+    else:
+        report.add_check("cask-file", True, cask_path)
+
+    try:
+        gate_state = read_state(required=False)
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("abort-gate", False, str(e))
+    else:
+        if gate_state is not None:
+            detail = (
+                f"stale: snapshot {gate_state['snapshot_id']} ({STATE_FILE})"
+                " — will be cleared on disable"
+            )
+        elif Path(STATE_FILE).is_file():
+            detail = (
+                "stale enable.json present, no readable snapshot_id"
+                " — tombstone will record null"
+            )
+        else:
+            detail = "no stale enable state"
+        report.add_check("abort-gate", True, detail)
+
+    try:
+        member = sudo_member(user)
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("sudo-membership", False, str(e))
+    else:
+        report.stages.append(
+            Stage(
+                name="sudo-membership",
+                action="",
+                fidelity="F1",
+                status="SKIP",
+                detail=(
+                    f"{user} in sudo group (informational)"
+                    if member
+                    else f"{user} not in sudo group (informational;"
+                    " will be restored on disable)"
+                ),
+            )
+        )
+
+    try:
+        android_state = android_lock.state()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("android-lock-state", False, str(e))
+    else:
+        if android_state == "unknown":
+            report.add_check(
+                "android-lock-state",
+                False,
+                "unknown (foreign or partial mask)",
+            )
+        else:
+            report.add_check("android-lock-state", True, android_state)
+
+    try:
+        hash_recovery_password()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("root-password-hash", False, str(e))
+    else:
+        report.add_check(
+            "root-password-hash", True, "openssl hash generated (discarded)"
+        )
+
+    try:
+        schema_findings = headwind.admin_schema_findings()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("headwind-schema", False, str(e))
+    else:
+        report.add_check(
+            "headwind-schema",
+            not schema_findings,
+            "password, authToken present"
+            if not schema_findings
+            else f"missing users columns: {', '.join(schema_findings)}",
+        )
+
+    try:
+        netmgr.dns.validate_config("unrestricted")
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("dnsmasq-unrestricted", False, str(e))
+    else:
+        report.add_check("dnsmasq-unrestricted", True)
+
+    try:
+        netmgr.firewall.validate_mode("unrestricted")
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("nftables-unrestricted", False, str(e))
+    else:
+        report.add_check("nftables-unrestricted", True)
+
+    # Policies may be redeployed by the live path, but only the rendered
+    # sources are parsed here; verify() on the pre-state is not called.
+    try:
+        rendered_policies = netmgr.policies.render_templates()
+        for policy_path, content in rendered_policies.items():
+            try:
+                json.loads(content)
+            except ValueError as e:
+                raise ValueError(f"{policy_path}: {e}") from e
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("policy-templates", False, str(e))
+    else:
+        report.add_check("policy-templates", True, f"{len(rendered_policies)} rendered")
+
+    try:
+        immutable_lib.check_available()
+        mode_flag = immutable_lib.flag_status(mode.MODE_FILE)
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("immutable-mode-file", False, str(e))
+    else:
+        report.add_check(
+            "immutable-mode-file",
+            mode_flag in ("immutable", "clear"),
+            f"{mode.MODE_FILE}: {mode_flag}",
+        )
+
+    try:
+        state_dir = Path(ARK_DATA_DIR) / "state"
+        writable = state_dir.is_dir() and os.access(state_dir, os.W_OK)
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("state-dir", False, str(e))
+    else:
+        report.add_check(
+            "state-dir",
+            writable,
+            str(state_dir) if writable else f"{state_dir} missing or not writable",
+        )
+
+    for binary in ("adduser", "deluser", "systemctl"):
+        try:
+            binary_path = shutil.which(binary)
+        except _PLAN_CHECK_ERRORS as e:
+            report.add_check(f"{binary}-available", False, str(e))
+        else:
+            report.add_check(
+                f"{binary}-available",
+                binary_path is not None,
+                binary_path or f"{binary} not found on PATH",
+            )
+
+    try:
+        baseline_lines = netmgr.guards.current_package_lines()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("package-baseline", False, str(e))
+    else:
+        report.add_check("package-baseline", True, f"{len(baseline_lines)} packages")
+
+    report.add_unverified(
+        "cask plaintext/admin match (decrypt skipped)", "decryption skipped in plan"
+    )
+    report.add_unverified("Headwind admin UPDATE")
+    report.add_unverified("root password chpasswd")
+    report.add_unverified("ADB unlock")
+    report.add_unverified("reboot")
+
+    # Planned mutations in _run_disable order.
+    report.add_will(f"restore sudo for {user}")
+    report.add_will("unlock ADB host access")
+    report.add_will("reset root password")
+    report.add_will("reset Headwind admin password")
+    report.add_will("deploy browser policies if needed")
+    report.add_will("configure unrestricted DNS")
+    report.add_will("apply unrestricted firewall")
+    report.add_will("run converge probes")
+    report.add_will("write unrestricted mode")
+    report.add_will("capture package baseline")
+    report.add_will("close abort gate")
+    report.add_will("reboot")
+
+    return DisablePlan(
+        report=report,
+        baseline_lines=baseline_lines,
+        tle_path=tle_path,
+        tle_gate_result=tle_gate_result,
+    )
 
 
 def cmd_disable() -> None:

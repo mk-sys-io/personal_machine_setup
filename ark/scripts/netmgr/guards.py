@@ -482,6 +482,17 @@ def capture_package_baseline() -> None:
     write_package_baseline(_drift_data()[2])
 
 
+def current_package_lines() -> list[str]:
+    """Return the current sorted package lines without raising on drift.
+
+    Reads ``_drift_data()[2]`` directly (one dpkg-query, no baseline
+    write), so callers can preview the lines a later
+    ``capture_package_baseline`` would write — unlike ``drift_report``
+    this never raises ``PrereqError`` for drift.
+    """
+    return _drift_data()[2]
+
+
 def _count_domains(path: Path) -> int:
     if not path.is_file():
         return 0
