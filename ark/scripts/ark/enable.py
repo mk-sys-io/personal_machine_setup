@@ -886,8 +886,13 @@ def _run_enable(plan: EnablePlan) -> None:
     opslog.set_step("Headwind admin credential")
     admin_pw = cask_system.generate_admin_password()
     opslog.register_secret(admin_pw)
-    headwind.set_admin_password(admin_pw)
-    headwind.verify_admin_password(admin_pw)
+    try:
+        headwind.set_admin_password(admin_pw)
+        headwind.verify_admin_password(admin_pw)
+    except headwind.HeadwindError as e:
+        raise _EnableError(
+            f"Headwind admin credential failed ({e})\n  {_ABORT_HINT}"
+        ) from None
     opslog.ok("Headwind admin credential rotated and verified")
 
     opslog.set_step("Cask system credentials")
