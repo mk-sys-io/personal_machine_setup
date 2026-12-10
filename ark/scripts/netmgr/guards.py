@@ -309,22 +309,18 @@ _BASELINE_DIR = Path(ARK_DATA) / "baselines"
 _BASELINE_PKG_FILE = _BASELINE_DIR / "installed-packages.txt"
 
 
-def capture_package_baseline() -> None:
-    """Snapshot current dpkg state as the drift baseline."""
-    try:
-        result = subprocess.run(
-            _DPKG_QUERY,
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        packages = sorted(result.stdout.splitlines())
-    except (subprocess.SubprocessError, FileNotFoundError):
+def write_package_baseline(lines: list[str]) -> None:
+    """Atomically write sorted package lines as the drift baseline.
+
+    Empty lines (the dpkg-query failure case) write nothing, preserving
+    the old capture behaviour of leaving any existing baseline intact.
+    """
+    if not lines:
         return
     _BASELINE_DIR.mkdir(parents=True, exist_ok=True)
     tmp = _BASELINE_PKG_FILE.with_suffix(".tmp")
     try:
-        tmp.write_text("\n".join(packages) + "\n")
+        tmp.write_text("\n".join(sorted(lines)) + "\n")
         os.replace(tmp, _BASELINE_PKG_FILE)
     except OSError:
         pass
@@ -346,27 +342,30 @@ def _kernel_family(name: str) -> str | None:
     return match.group(1) if match else None
 
 
-def audit_package_manifest_drift() -> list[str]:
-    """Gate: refuse ark enable if any non-kernel package was added.
+def _drift_data() -> tuple[list[str], list[str], list[str]]:
+    """One dpkg-query run → (exempted, remaining, current sorted lines).
 
-    Returns the versioned-kernel rollover packages exempted from the
-    gate (same kernel family already present in the baseline) so the
-    caller can log them; any other addition raises PrereqError.
+    Silent-pass semantics: a missing/unreadable baseline or a failed
+    dpkg-query yields no findings, but current lines are still returned
+    whenever the query succeeds.
     """
-    if not _BASELINE_PKG_FILE.is_file():
-        return []
     try:
-        baseline = set(_BASELINE_PKG_FILE.read_text().splitlines())
         result = subprocess.run(
             _DPKG_QUERY,
             capture_output=True,
             text=True,
             timeout=15,
         )
-        current = set(result.stdout.splitlines())
-    except (subprocess.SubprocessError, FileNotFoundError, OSError):
-        return []
-    added = sorted(current - baseline)
+    except (subprocess.SubprocessError, FileNotFoundError):
+        return [], [], []
+    current = sorted(result.stdout.splitlines())
+    if not _BASELINE_PKG_FILE.is_file():
+        return [], [], current
+    try:
+        baseline = set(_BASELINE_PKG_FILE.read_text().splitlines())
+    except OSError:
+        return [], [], current
+    added = sorted(set(current) - baseline)
     baseline_families = {
         family for pkg in baseline if (family := _kernel_family(pkg)) is not None
     }
@@ -377,6 +376,17 @@ def audit_package_manifest_drift() -> list[str]:
     ]
     exempted_set = set(exempted)
     remaining = [pkg for pkg in added if pkg not in exempted_set]
+    return exempted, remaining, current
+
+
+def drift_report() -> tuple[list[str], list[str]]:
+    """Return (exempted kernel rollovers, current package lines).
+
+    Any non-exempted addition raises PrereqError, exactly as the drift
+    gate always has; the current lines let callers defer writing the
+    new baseline without a second dpkg-query run.
+    """
+    exempted, remaining, current = _drift_data()
     if remaining:
         remediation = "\n".join(f"  {pkg}" for pkg in remaining)
         message = (
@@ -390,7 +400,27 @@ def audit_package_manifest_drift() -> list[str]:
             rollover = "\n".join(f"  {pkg}" for pkg in exempted)
             message += f"\nkernel rollover exempted:\n{rollover}"
         raise PrereqError(message)
-    return exempted
+    return exempted, current
+
+
+def audit_package_manifest_drift() -> list[str]:
+    """Gate: refuse ark enable if any non-kernel package was added.
+
+    Returns the versioned-kernel rollover packages exempted from the
+    gate (same kernel family already present in the baseline) so the
+    caller can log them; any other addition raises PrereqError.
+    """
+    return drift_report()[0]
+
+
+def capture_package_baseline() -> None:
+    """Snapshot current dpkg state as the drift baseline.
+
+    Unconditional (the disable path recaptures whatever is installed):
+    unlike drift_report it must not raise on drift, so it reads the
+    current lines straight from the shared single-query helper.
+    """
+    write_package_baseline(_drift_data()[2])
 
 
 def _count_domains(path: Path) -> int:

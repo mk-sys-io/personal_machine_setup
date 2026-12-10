@@ -376,9 +376,6 @@ def run(args: argparse.Namespace) -> int:
         opslog.set_step("Snapshot contract")
         verify_snapshot(state["snapshot_id"])
 
-        opslog.set_step("Restore prep")
-        restore_prep()
-
         print(f"Abort will restore snapshot: {state['snapshot_id']}", file=sys.stderr)
         print(
             "This will roll back root password, sudo, configs, and mode.",
@@ -388,6 +385,9 @@ def run(args: argparse.Namespace) -> int:
             print("Cancelled.", file=sys.stderr)
             opslog.end_session("abort", "CANCELLED")
             return 1
+
+        opslog.set_step("Restore prep")
+        restore_prep()
 
         opslog.set_step("PostgreSQL quiesce")
         try:

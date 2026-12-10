@@ -246,15 +246,11 @@ def _run_enable() -> None:
     opslog.ok("no VPN artifacts detected")
     netmgr.guards.audit_active_tunnels()
     opslog.ok("no active tunnel interfaces")
-    exempted_rollover = netmgr.guards.audit_package_manifest_drift()
-    if exempted_rollover:
-        opslog.warn(
-            "kernel rollover exempted from drift gate: " + ", ".join(exempted_rollover)
-        )
+    findings, current_lines = netmgr.guards.drift_report()
+    if findings:
+        opslog.warn("kernel rollover exempted from drift gate: " + ", ".join(findings))
     else:
         opslog.ok("no package drift since last baseline")
-    netmgr.guards.capture_package_baseline()
-    opslog.ok("package baseline captured")
     _gate_battery()
     tle_bin = netmgr.guards.check_prereqs()
     opslog.ok("network + credential prerequisites pass")
@@ -332,6 +328,9 @@ def _run_enable() -> None:
             opslog.end_session("enable", "CANCELLED")
             sys.exit(1)
         print("  Invalid choice", file=sys.stderr)
+
+    netmgr.guards.write_package_baseline(current_lines)
+    opslog.ok("package baseline captured")
 
     # ── Phase 4 — Quiesce PostgreSQL, snapshot, arm the gate ──────────────────
     opslog.set_step("PostgreSQL quiesce")
