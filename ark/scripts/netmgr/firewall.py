@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import tempfile
 import time
 from pathlib import Path
 
@@ -17,17 +19,33 @@ DNS_HEALTH_DELAY = int("{{ .Env.DNS_HEALTH_DELAY }}")
 
 def apply(mode: str) -> None:
     """Deploy nftables template for mode, restart, health-check dnsmasq."""
+    validate_source(_template_source(mode))
     _deploy_template(mode)
     _restart()
     _check_dns_health()
     opslog.info("nftables applied for %s mode", mode)
 
 
-def _deploy_template(mode: str) -> None:
+def _template_source(mode: str) -> Path:
     if mode == "unrestricted":
-        src = Path(ARK_DATA) / "nftables.conf.base"
-    else:
-        src = Path(ARK_DATA) / "nftables.conf.restricted"
+        return Path(ARK_DATA) / "nftables.conf.base"
+    return Path(ARK_DATA) / "nftables.conf.restricted"
+
+
+def validate_source(src: Path) -> None:
+    """Pre-deploy check: `nft -c -f` on the template source for a mode.
+
+    Validates the source _deploy_template would deploy (not the deployed
+    conf). The templates contain no nft `include` statements, so the source
+    can be checked in place without a rendered copy. Raises
+    CalledProcessError (via run) on failure; apply() then aborts before
+    writing anything.
+    """
+    run(["nft", "-c", "-f", str(src)], check=True)
+
+
+def _deploy_template(mode: str) -> None:
+    src = _template_source(mode)
     dest = Path(NFTABLES_CONF)
     tmp = dest.with_suffix(".tmp")
     tmp.write_text(src.read_text())
@@ -71,12 +89,15 @@ def validate(mode: str) -> list[str]:
 
     rendered = _build_config(mode)
     # Write a test copy so we don't clobber the live config with an invalid one
-    test_conf = Path("/tmp/allowlist-test.conf")
-    test_conf.write_text(rendered)
+    fd, test_conf_name = tempfile.mkstemp(suffix=".conf")
+    test_conf = Path(test_conf_name)
     try:
-        run(["dnsmasq", "--test", "--conf-file=" + str(test_conf)], check=True)
-    except Exception as e:  # noqa: BLE001
-        errors.append(f"dnsmasq --test failed: {e}")
+        with os.fdopen(fd, "w") as fh:
+            fh.write(rendered)
+        try:
+            run(["dnsmasq", "--test", "--conf-file=" + str(test_conf)], check=True)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"dnsmasq --test failed: {e}")
     finally:
         test_conf.unlink(missing_ok=True)
     try:

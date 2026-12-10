@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import tempfile
 from pathlib import Path
 
 import opslog
@@ -28,10 +30,28 @@ def configure(mode: str) -> None:
       focused      — forward upstream, block distraction domains via conf-file
       locked       — only allowlisted domains resolve, everything else NXDOMAIN
     """
+    validate_config(mode)
     content = _build_config(mode)
     _write_config(content, DNSMASQ_CONF)
     _restart()
     opslog.info("dnsmasq configured for %s mode", mode)
+
+
+def validate_config(mode: str) -> None:
+    """Pre-write check: `dnsmasq --test` on a temp copy of _build_config(mode).
+
+    Raises CalledProcessError (via run) on failure; the temp file is always
+    unlinked and dnsmasq is not restarted.
+    """
+    rendered = _build_config(mode)
+    fd, test_conf_name = tempfile.mkstemp(suffix=".conf")
+    test_conf = Path(test_conf_name)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(rendered)
+        run(["dnsmasq", "--test", "--conf-file=" + str(test_conf)], check=True)
+    finally:
+        test_conf.unlink(missing_ok=True)
 
 
 def _build_config(mode: str) -> str:
