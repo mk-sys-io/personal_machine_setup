@@ -590,10 +590,7 @@ def plan_enable(
     except _PLAN_CHECK_ERRORS as e:
         report.add_check("user-trace-inventory", False, str(e))
     else:
-        trace_detail = f"{len(traces)} paths"
-        if traces:
-            trace_detail += ": " + ", ".join(str(path) for path in traces)
-        report.add_check("user-trace-inventory", True, trace_detail)
+        report.add_check("user-trace-inventory", True, f"{len(traces)} paths")
 
     try:
         schema_findings = headwind.admin_schema_findings()
