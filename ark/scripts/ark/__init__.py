@@ -236,7 +236,15 @@ def _snapshots_with_prefix(timeout: float | None = None) -> set[str]:
     Filters the raw `timeshift --list` output by the prefix comment so a
     concurrent manual `timeshift --create` (no prefix) can never be pinned
     as the abort target; recency only breaks same-prefix ties.
+
+    An empty but healthy device is not an error: timeshift exits 1 with
+    `Status : No snapshots on this device` / `First snapshot requires: ...`
+    when zero snapshots exist, which is exactly the first-enable state —
+    return the empty set so `_snapshot_create` can create `ark-1`. Any
+    other non-zero exit (no device selected, no space, …) still raises.
     """
+    env = os.environ.copy()
+    env["LC_ALL"] = "C"
     try:
         result = subprocess.run(
             ["timeshift", "--list"],
@@ -244,12 +252,19 @@ def _snapshots_with_prefix(timeout: float | None = None) -> set[str]:
             text=True,
             check=False,
             timeout=timeout,
+            env=env,
         )
     except subprocess.TimeoutExpired:
         raise ArkError(f"timeshift --list timed out after {timeout}s") from None
     except OSError as e:
         raise ArkError(f"cannot run timeshift --list: {e}") from None
     if result.returncode != 0:
+        output = result.stdout + result.stderr
+        if (
+            "No snapshots on this device" in output
+            and "First snapshot requires:" in output
+        ):
+            return set()
         raise ArkError(
             f"timeshift --list failed: {result.stderr.strip() or result.stdout.strip()}"
         )
