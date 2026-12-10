@@ -19,6 +19,7 @@ import time
 import urllib.request
 from collections.abc import Callable, Sequence
 from http.client import HTTPResponse
+from pathlib import Path
 from typing import NoReturn, TypedDict, cast
 
 import immutable_lib
@@ -358,6 +359,36 @@ def cask_credentials_file(
     shred_file(cred_path)
     store_cask_metadata(duration)
     opslog.ok("Credentials casked")
+
+
+def trace_inventory() -> list[Path]:
+    """Existing paths `wipe_user_traces` would touch, without deleting.
+
+    Mirrors `clear_browser_data` and `wipe_history` using the same
+    constants (BROWSERS registry / `cleanup_files`, SHELL_HISTORY_FILES,
+    HOME_DIR): browser cache dirs, per-profile cleanup files, and shell
+    history files. Returns sorted unique existing paths.
+    """
+    paths: set[Path] = set()
+    for name in SHELL_HISTORY_FILES:
+        path = Path(HOME_DIR) / name
+        if path.is_file():
+            paths.add(path)
+    for browser in BROWSERS.values():
+        cache_base = Path(HOME_DIR) / str(browser["cache_dir"])
+        if cache_base.is_dir():
+            paths.add(cache_base)
+        cleanup = cast(list[str], browser["cleanup_files"])
+        profile_base = Path(HOME_DIR) / str(browser["profile_dir"])
+        for profile in glob.glob(str(profile_base / str(browser["profile_glob"]))):
+            profile_path = Path(profile)
+            if not profile_path.is_dir():
+                continue
+            for fname in cleanup:
+                fpath = profile_path / fname
+                if fpath.is_file():
+                    paths.add(fpath)
+    return sorted(paths)
 
 
 def wipe_user_traces() -> None:

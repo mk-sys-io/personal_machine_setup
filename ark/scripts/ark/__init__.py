@@ -68,6 +68,11 @@ def _in_group(user: str, group: str) -> bool:
     return group in result.stdout.replace(":", " ").split()
 
 
+def sudo_member(user: str) -> bool:
+    """True when `user` is a member of the `sudo` group."""
+    return _in_group(user, "sudo")
+
+
 def deluser_sudo() -> bool:
     user = os.getenv("SUDO_USER") or os.getenv("USER")
     if user is None:

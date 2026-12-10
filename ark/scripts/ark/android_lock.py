@@ -23,10 +23,13 @@ from __future__ import annotations
 import os
 import pwd
 import re
+import shutil
 import subprocess
 import tempfile
 import time
 from pathlib import Path
+
+import opslog
 
 from ark import ArkError, _fsync_dir
 
@@ -157,6 +160,44 @@ def render(text: str) -> str:
             f"{PACKAGED} changed shape under the transform — refusing to lock"
         )
     return out
+
+
+def validate_rules(text: str) -> None:
+    """Pre-write check: `udevadm verify` on a temp copy of the rendered rule.
+
+    Writes the exact text to a mkstemp file in /tmp (never under RULES_DIR),
+    runs `udevadm verify <file>` with check=True, and always unlinks the
+    temp file; never reloads udev. Raises
+    AndroidLockError on verify failure, so `lock()` fails before any
+    change. When udevadm is absent, logs a warning and returns unverified
+    instead of blocking.
+    """
+    if shutil.which("udevadm") is None:
+        opslog.warn("udevadm not found — udev rules unverified")
+        return
+    fd, tmp_name = tempfile.mkstemp(dir="/tmp", prefix="ark-android-", suffix=".rules")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+        try:
+            subprocess.run(
+                ["udevadm", "verify", tmp_name],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        except FileNotFoundError:
+            opslog.warn("udevadm not found — udev rules unverified")
+        except subprocess.CalledProcessError as e:
+            detail = ((e.stderr or "") + (e.stdout or "")).strip() or (
+                f"rc={e.returncode}"
+            )
+            raise AndroidLockError(f"udevadm verify failed: {detail}") from None
+        except OSError as e:
+            raise AndroidLockError(f"cannot run udevadm verify: {e}") from None
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _packaged_text() -> str:
@@ -360,6 +401,7 @@ def lock(user: str) -> bool:
     they were already in place (the channel and adb are re-converged)."""
     _require_root()
     wanted = render(_packaged_text())
+    validate_rules(wanted)
     changed = not _files_applied(wanted)
     _stop_channel(user)
     if changed:
