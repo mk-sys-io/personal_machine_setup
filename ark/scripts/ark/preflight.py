@@ -11,6 +11,8 @@ import os
 import re
 import urllib.error
 import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from ark import ArkError
@@ -27,6 +29,13 @@ LASTUPDATE_MAX_AGE_MS = 3_600_000
 
 
 class PreflightError(ArkError): ...
+
+
+@dataclass(frozen=True)
+class GateResult:
+    name: str
+    status: str  # OK|FAIL|SKIP|UNVERIFIED
+    detail: str = ""
 
 
 def _normalize_component(value: str) -> str:
@@ -104,21 +113,37 @@ def _phone_serial(user: str) -> str:
     return serial
 
 
-def _gate_line(name: str, status: str, detail: str) -> None:
-    print(f"GATE {name:<20} {status:<10} {detail}")
+def _gate_line(result: GateResult) -> None:
+    # The preflight pseudo-result is re-raised by run(), never a GATE line.
+    if result.name == "preflight":
+        return
+    print(f"GATE {result.name:<20} {result.status:<10} {result.detail}")
 
 
-def run(user: str) -> tuple[bool, str]:
-    if os.geteuid() != 0:
-        raise PreflightError("preflight must run as root (sudo ark enable)")
-    if not DEVICE_ID or not CONFIG_NAME:
-        raise PreflightError(
-            "MDM_DEVICE_ID / MDM_DEVICE_CONFIG empty in rendered config"
-        )
-    if user == "root":
-        raise PreflightError(
-            "preflight needs the desktop user, not root — run ark enable via sudo"
-        )
+def report(
+    user: str, on_result: Callable[[GateResult], None] | None = None
+) -> list[GateResult]:
+    results: list[GateResult] = []
+
+    def emit(result: GateResult) -> None:
+        results.append(result)
+        if on_result is not None:
+            on_result(result)
+
+    try:
+        if os.geteuid() != 0:
+            raise PreflightError("preflight must run as root (sudo ark enable)")
+        if not DEVICE_ID or not CONFIG_NAME:
+            raise PreflightError(
+                "MDM_DEVICE_ID / MDM_DEVICE_CONFIG empty in rendered config"
+            )
+        if user == "root":
+            raise PreflightError(
+                "preflight needs the desktop user, not root — run ark enable via sudo"
+            )
+    except PreflightError as e:
+        emit(GateResult("preflight", "FAIL", str(e)))
+        return results
 
     ok = True
     failed = ""
@@ -138,7 +163,7 @@ def run(user: str) -> tuple[bool, str]:
             passed, detail = fn()
         except Exception as exc:
             passed, detail = False, str(exc)
-        _gate_line(name, "OK" if passed else "FAIL", detail)
+        emit(GateResult(name, "OK" if passed else "FAIL", detail))
         if not passed:
             ok = False
             if not failed:
@@ -468,14 +493,24 @@ def run(user: str) -> tuple[bool, str]:
         if base_ok:
             run_gate(name, fn)
         else:
-            _gate_line(name, "SKIP", f"blocked by {failed}")
+            emit(GateResult(name, "SKIP", f"blocked by {failed}"))
 
-    _gate_line(
-        "vendor-enforcement",
-        "UNVERIFIED",
-        "OEM/vendor enforcement is not checkable (D13)",
+    emit(
+        GateResult(
+            "vendor-enforcement",
+            "UNVERIFIED",
+            "OEM/vendor enforcement is not checkable (D13)",
+        )
     )
-    return ok, failed
+    return results
+
+
+def run(user: str) -> tuple[bool, str]:
+    results = report(user, on_result=_gate_line)
+    if results and results[0].name == "preflight" and results[0].status == "FAIL":
+        raise PreflightError(results[0].detail)
+    failed = next((r.name for r in results if r.status == "FAIL"), "")
+    return failed == "", failed
 
 
 def _policy() -> dict:
