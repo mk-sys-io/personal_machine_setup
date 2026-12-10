@@ -145,6 +145,23 @@ def _parse_content(content: str) -> list[str]:
     return domains
 
 
+def _has_usable_cache(filepath: str) -> bool:
+    """True when a previous upstream file can stand in for a failed fetch.
+
+    Exists, is a regular file, is non-empty, and contains at least one
+    valid domain line (the _save_domains format). Checked at failure
+    time: a failed fetch never writes the file, so what is checked is
+    exactly the copy that would be kept.
+    """
+    try:
+        if not os.path.isfile(filepath) or os.path.getsize(filepath) == 0:
+            return False
+        with open(filepath) as f:
+            return any(_parse_line(line) is not None for line in f)
+    except OSError:
+        return False
+
+
 def _load_sources() -> list[dict[str, object]]:
     """Load sources.json."""
     if not os.path.isfile(SOURCES_FILE):
@@ -164,7 +181,11 @@ def download(urls: list[str] | None = None, *, name: str | None = None) -> None:
     Otherwise reads from sources.json and downloads all enabled sources.
 
     Downloads always refresh existing files (upstream lists change daily);
-    a failed fetch keeps the previous file. This is a deliberate exception
+    a failed fetch keeps the previous file. A source whose fetch fails (or
+    yields no domains) is a failure only when no usable previous file
+    exists (_has_usable_cache); with one, the old copy is kept and the
+    source is reported as a warning when the run ends. This is a
+    deliberate exception
     to the repo's idempotent deploy model: install.py runs infrequently, so
     every run re-pulls the latest data (see deploy_blocklist in
     lib/61-ark-policy.py). Upstream files for sources no longer enabled in
@@ -181,7 +202,8 @@ def download(urls: list[str] | None = None, *, name: str | None = None) -> None:
     # sources.json mode
     sources = _load_sources()
     changed = False
-    failed: list[tuple[str, str]] = []
+    # (source_id, reason, had_usable_cache_at_failure_time)
+    failed: list[tuple[str, str, bool]] = []
 
     for src in sources:
         if not src.get("enabled", False):
@@ -195,13 +217,13 @@ def download(urls: list[str] | None = None, *, name: str | None = None) -> None:
         opslog.info("Downloading: %s (%s)", source_id, url)
         content = _fetch_url(url)
         if content is None:
-            failed.append((source_id, "fetch failed"))
+            failed.append((source_id, "fetch failed", _has_usable_cache(filepath)))
             continue
 
         domains = _parse_content(content)
         if not domains:
             opslog.error("No domains found in %s -- not a valid blocklist", url)
-            failed.append((source_id, "no domains"))
+            failed.append((source_id, "no domains", _has_usable_cache(filepath)))
             continue
 
         _save_domains(filepath, domains)
@@ -223,12 +245,22 @@ def download(urls: list[str] | None = None, *, name: str | None = None) -> None:
                 os.remove(stale)
                 opslog.info("Pruned stale source: %s", os.path.basename(stale))
 
+    cached_ids = [sid for sid, _reason, cached in failed if cached]
+    uncached_ids = [sid for sid, _reason, cached in failed if not cached]
+    if cached_ids:
+        opslog.warn(
+            "Keeping previous cached copies for %d source(s): %s",
+            len(cached_ids),
+            ", ".join(cached_ids),
+        )
+    if uncached_ids:
+        raise BlocklistError(
+            f"{len(uncached_ids)} source(s) failed with no cached copy: "
+            + ", ".join(uncached_ids)
+        )
+
     if changed:
         opslog.info("Download complete. Run 'netmgr generate' to rebuild blocklist.")
-
-    if failed:
-        ids = [sid for sid, _ in failed]
-        raise BlocklistError(f"{len(failed)} source(s) failed: " + ", ".join(ids))
 
 
 def _download_single_url(url: str, *, name: str | None = None) -> None:
