@@ -98,7 +98,7 @@ def _psql(sql: str = "", timeout: int = 15, stdin: str | None = None) -> str:
         DATABASE,
     ]
     if stdin is not None:
-        argv = [*base_argv, "-tA", "-v", "ON_ERROR_STOP=1", "-f", "-"]
+        argv = [*base_argv, "-q", "-tA", "-v", "ON_ERROR_STOP=1", "-f", "-"]
         input_data: str | None = stdin
     else:
         argv = [*base_argv, "-tAc", sql]
@@ -192,10 +192,15 @@ def _write_password(password: str, *, rotate: bool = True) -> None:
         f"UPDATE users SET {', '.join(fields)} "
         f"WHERE login='{ADMIN_LOGIN}' RETURNING login;"
     )
-    got = _psql(stdin=sql)
-    if got != ADMIN_LOGIN:
+    rows = psql_rows(stdin=sql)
+    # Tolerate a trailing psql command tag (`UPDATE 1`) if a non-quiet psql
+    # emits it after the RETURNING row; the row set itself must still be
+    # exactly the one admin login.
+    if rows and re.fullmatch(r"UPDATE \d+", rows[-1]):
+        rows.pop()
+    if rows != [ADMIN_LOGIN]:
         raise HeadwindError(
-            f"admin row not updated (psql returned {got!r}) — expected exactly "
+            f"admin row not updated (psql returned {rows!r}) — expected exactly "
             f"one row with login='{ADMIN_LOGIN}'"
         )
 
