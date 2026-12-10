@@ -110,12 +110,11 @@ def hash_recovery_password() -> str:
     return hash_
 
 
-def _usermod_password_fallback() -> None:
+def _usermod_password_fallback(password_hash: str) -> None:
     """usermod -p <openssl -6 hash> fallback when chpasswd -c fails."""
-    hash_ = hash_recovery_password()
     try:
         r = subprocess.run(
-            ["usermod", "-p", hash_, "root"],
+            ["usermod", "-p", password_hash, "root"],
             capture_output=True,
             text=True,
             timeout=10,
@@ -141,7 +140,11 @@ def _reset_root_password() -> None:
     be rejected otherwise); on failure fall back to usermod -p with an openssl
     -6 hash. system.cask is kept — the old random password goes stale
     (harmless; a re-enable overwrites it).
+
+    The hash is generated fresh here (the plan's proof hash was discarded)
+    and never printed or logged; it is only handed to the usermod fallback.
     """
+    recovery_hash = hash_recovery_password()
     before = _shadow_root_hash()
     try:
         r = subprocess.run(
@@ -154,14 +157,14 @@ def _reset_root_password() -> None:
         )
     except (subprocess.SubprocessError, OSError) as e:
         opslog.warn(f"chpasswd -c YESCRYPT raised: {e} — trying usermod fallback")
-        _usermod_password_fallback()
+        _usermod_password_fallback(recovery_hash)
     else:
         if r.returncode != 0:
             opslog.warn(
                 f"chpasswd -c YESCRYPT failed: {r.stderr.strip() or '(no stderr)'}"
                 " — trying usermod fallback"
             )
-            _usermod_password_fallback()
+            _usermod_password_fallback(recovery_hash)
 
     after = _shadow_root_hash()
     if after is None or after == before:
@@ -538,10 +541,21 @@ def plan_disable(user: str) -> DisablePlan:
     )
 
 
-def cmd_disable() -> None:
+def cmd_disable(*, plan: bool = False) -> None:
     """Focused → unrestricted (ark-disable-flow.md)."""
+    if plan:
+        p = plan_disable(_get_user())
+        print(p.report.render())
+        sys.exit(p.report.exit_code)
     try:
-        _run_disable()
+        p = plan_disable(_get_user())
+        if p.report.failed:
+            first_fail = next(
+                stage for stage in p.report.stages if stage.status == "FAIL"
+            )
+            fail_session("disable", first_fail.detail)
+        else:
+            _run_disable(p)
     except ArkError as e:
         fail_session("disable", str(e))
     except mode.ModeError as e:
@@ -562,43 +576,10 @@ def cmd_disable() -> None:
         sys.exit(130)
 
 
-def _run_disable() -> None:
+def _run_disable(plan: DisablePlan) -> None:
     user = _get_user()
-
-    # ── Phase 1 — Preflight (no state mutation) ───────────────────────────────
-    opslog.set_step("Preflight")
-    netmgr.guards.check_ark_data_dir()
-    opslog.ok("ark data dir present")
-    netmgr.guards.check_scripts()
-    opslog.ok("scripts executable")
-    current = mode.read()
-
-    if current == "locked":
-        raise _DisableError(
-            "cannot disable from locked mode\n"
-            "  Handled by the lock-timer expiry (locked → focused, then "
-            "re-run ark disable) or: ark abort"
-        )
-
-    gate_snapshot_id: str | None = None
-    if Path(STATE_FILE).is_file():
-        opslog.warn(
-            "stale enable.json present — an interrupted enable left the abort "
-            "gate armed; it will be cleared on a successful disable"
-        )
-        # Best effort: record which snapshot the cleared gate pinned. A
-        # corrupt/unreadable gate is stale state that disable clears anyway
-        # — record null, never fabricate an id.
-        gate_state = read_state(required=False)
-        if gate_state is not None:
-            gate_snapshot_id = gate_state["snapshot_id"]
-        if gate_snapshot_id is None:
-            opslog.warn(
-                "enable.json has no readable snapshot_id — tombstone will record null"
-            )
-
-    opslog.set_step("TLE gate")
-    _tle_gate()
+    tle_bin = plan.tle_path
+    opslog.ok(f"tle binary: {tle_bin}")
 
     if not confirm(
         "Disable will restore sudo, unlock ADB, reset root password, "
@@ -732,12 +713,30 @@ def _run_disable() -> None:
     opslog.ok("mode = unrestricted")
 
     try:
-        netmgr.guards.capture_package_baseline()
+        netmgr.guards.write_package_baseline(plan.baseline_lines)
     except OSError as e:
         raise _DisableError(
             f"failed to capture the package baseline: {e}\n  Re-run: ark disable"
         ) from None
     opslog.ok("package baseline captured")
+
+    # The tombstone needs the snapshot id as data, so read it here, at its
+    # point of use — the plan only rendered it as a check detail. Best
+    # effort: a corrupt/unreadable gate is stale state that disable clears
+    # anyway — record null, never fabricate an id.
+    gate_snapshot_id: str | None = None
+    if Path(STATE_FILE).is_file():
+        opslog.warn(
+            "stale enable.json present — an interrupted enable left the abort "
+            "gate armed; it will be cleared on a successful disable"
+        )
+        gate_state = read_state(required=False)
+        if gate_state is not None:
+            gate_snapshot_id = gate_state["snapshot_id"]
+        if gate_snapshot_id is None:
+            opslog.warn(
+                "enable.json has no readable snapshot_id — tombstone will record null"
+            )
 
     close_gate("disable-ok", gate_snapshot_id)
     opslog.ok("enable.json cleared — abort gate disarmed")

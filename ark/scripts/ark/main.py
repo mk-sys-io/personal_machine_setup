@@ -31,7 +31,12 @@ def main() -> None:
         action="store_true",
         help="Print the read-only enable plan and exit (no changes)",
     )
-    subs.add_parser("disable", help="Disable focused mode")
+    disable_parser = subs.add_parser("disable", help="Disable focused mode")
+    disable_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the read-only disable plan and exit (no changes)",
+    )
     subs.add_parser("abort", help="Roll back an incomplete enable (snapshot restore)")
     logs_parser = subs.add_parser("logs", help="Show command logs")
     logs_parser.add_argument(
@@ -68,12 +73,13 @@ def main() -> None:
 
     # TTY gate (after parse so --help works headless): interactive commands
     # need a terminal; `logs` and `status` are read-only and are the headless
-    # post-mortem / status tools, so they are exempt. `enable --dry-run` is
-    # read-only too, so it is exempt; plain `enable` is not.
-    enable_dry_run = args.command == "enable" and getattr(args, "dry_run", False)
+    # post-mortem / status tools, so they are exempt. `enable --dry-run` and
+    # `disable --dry-run` are read-only too, so they are exempt; plain
+    # `enable`/`disable` are not.
+    dry_run = args.command in ("enable", "disable") and getattr(args, "dry_run", False)
     if (
         args.command not in ("logs", "status")
-        and not enable_dry_run
+        and not dry_run
         and not sys.stdin.isatty()
     ):
         print("Error: ark requires an interactive terminal", file=sys.stderr)
@@ -102,10 +108,11 @@ def _dispatch(args: argparse.Namespace) -> None:
     if args.command == "status":
         sys.exit(cmd_status(args))
 
-    # `enable --dry-run` is read-only: configure the null sink instead, so
-    # no log file is created or truncated and no session is opened.
-    enable_dry_run = args.command == "enable" and getattr(args, "dry_run", False)
-    if enable_dry_run:
+    # `enable --dry-run`/`disable --dry-run` are read-only: configure the
+    # null sink instead, so no log file is created or truncated and no
+    # session is opened.
+    dry_run = args.command in ("enable", "disable") and getattr(args, "dry_run", False)
+    if dry_run:
         opslog.configure_null()
     else:
         opslog.configure(
@@ -119,9 +126,9 @@ def _dispatch(args: argparse.Namespace) -> None:
         opslog.session(args.command)
     try:
         if args.command == "enable":
-            cmd_enable(plan=enable_dry_run)
+            cmd_enable(plan=dry_run)
         else:
-            cmd_disable()
+            cmd_disable(plan=args.dry_run)
     except KeyboardInterrupt:
         print("\nCancelled.", file=sys.stderr)
         opslog.end_session(args.command, "CANCELLED")
