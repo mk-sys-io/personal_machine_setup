@@ -28,7 +28,6 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import TypedDict
 
 import immutable_lib
 import opslog
@@ -40,6 +39,7 @@ from ark import (
     fail_session,
     parse_list,
     postgres,
+    read_state,
     read_tombstone,
 )
 from ark.prompt import confirm
@@ -81,12 +81,6 @@ _SCHEDULE_KEYS: tuple[str, ...] = (
 _RESTORE_TIMEOUT = 3600
 
 
-class EnableState(TypedDict):
-    snapshot_id: str
-    mode: str
-    started_at: str
-
-
 class AbortError(ArkError):
     """Fatal abort-flow failure with a user-facing recovery hint."""
 
@@ -111,33 +105,6 @@ def _run(
         ) from e
     except OSError as e:
         raise AbortError(f"cannot run {cmd[0]}: {e}") from e
-
-
-# ── State-file gate (the sole abort oracle) ───────────────────────────────────
-
-
-def read_state() -> EnableState | None:
-    """Read enable.json. None when missing; AbortError when unparseable."""
-    path = Path(STATE_FILE)
-    if not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError) as e:
-        raise AbortError(f"state file corrupt: {STATE_FILE} ({e})") from e
-    if not isinstance(data, dict):
-        raise AbortError(f"state file malformed: {STATE_FILE} — expected an object")
-    snapshot_id = data.get("snapshot_id")
-    if not isinstance(snapshot_id, str) or not snapshot_id:
-        raise AbortError(
-            f"state file has no snapshot_id: {STATE_FILE} — abort refused "
-            "(no pinned rollback target)"
-        )
-    return EnableState(
-        snapshot_id=snapshot_id,
-        mode=str(data.get("mode", "")),
-        started_at=str(data.get("started_at", "")),
-    )
 
 
 # ── timeshift --list parsing ──────────────────────────────────────────────────

@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import NoReturn
+from typing import NoReturn, TypedDict
 
 import opslog
 
@@ -156,6 +156,56 @@ def read_tombstone(path: str = TOMBSTONE_FILE) -> dict[str, object] | None:
     if not isinstance(data, dict) or not isinstance(data.get("result"), str):
         return None
     return data
+
+
+class EnableState(TypedDict):
+    snapshot_id: str
+    mode: str
+    started_at: str
+
+
+class StateCorruptError(ArkError):
+    """enable.json present but unreadable/unparseable.
+
+    Distinct from a parseable-but-malformed file (plain ArkError) so status
+    can flag only unreadable/corrupt gates, exactly as before.
+    """
+
+
+def read_state(path: str = STATE_FILE, *, required: bool = True) -> EnableState | None:
+    """Read enable.json. None when missing.
+
+    required=True (abort): unreadable/corrupt raises StateCorruptError;
+    non-object or missing snapshot_id raises ArkError — abort refuses.
+    required=False (disable): any present-but-invalid file returns None.
+    Missing returns None under both: callers branch on absence themselves.
+    """
+    p = Path(path)
+    if not p.is_file():
+        return None
+    try:
+        data = json.loads(p.read_text())
+    except (OSError, ValueError) as e:
+        if required:
+            raise StateCorruptError(f"state file corrupt: {path} ({e})") from e
+        return None
+    if not isinstance(data, dict):
+        if required:
+            raise ArkError(f"state file malformed: {path} — expected an object")
+        return None
+    snapshot_id = data.get("snapshot_id")
+    if not isinstance(snapshot_id, str) or not snapshot_id:
+        if required:
+            raise ArkError(
+                f"state file has no snapshot_id: {path} — abort refused "
+                "(no pinned rollback target)"
+            )
+        return None
+    return EnableState(
+        snapshot_id=snapshot_id,
+        mode=str(data.get("mode", "")),
+        started_at=str(data.get("started_at", "")),
+    )
 
 
 def append_journal(event: str, **fields: object) -> None:

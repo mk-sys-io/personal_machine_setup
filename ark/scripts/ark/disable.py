@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 import re
 import subprocess
@@ -29,6 +28,7 @@ from ark import (
     close_gate,
     fail_session,
     headwind,
+    read_state,
     reboot_with_countdown,
 )
 from ark.prompt import confirm
@@ -300,14 +300,9 @@ def _run_disable() -> None:
         # Best effort: record which snapshot the cleared gate pinned. A
         # corrupt/unreadable gate is stale state that disable clears anyway
         # — record null, never fabricate an id.
-        try:
-            gate = json.loads(Path(STATE_FILE).read_text())
-        except (OSError, ValueError):
-            gate = None
-        if isinstance(gate, dict):
-            candidate = gate.get("snapshot_id")
-            if isinstance(candidate, str) and candidate:
-                gate_snapshot_id = candidate
+        gate_state = read_state(required=False)
+        if gate_state is not None:
+            gate_snapshot_id = gate_state["snapshot_id"]
         if gate_snapshot_id is None:
             opslog.warn(
                 "enable.json has no readable snapshot_id — tombstone will record null"

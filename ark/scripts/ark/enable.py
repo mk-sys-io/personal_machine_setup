@@ -76,6 +76,11 @@ def _gate_battery() -> None:
     opslog.ok(f"battery {capacity}% ≥ threshold {BATTERY_THRESHOLD}%")
 
 
+def next_snapshot_number(existing: set[str]) -> int:
+    """Next ark-N sequence number: count of existing ark snapshots + 1."""
+    return len(existing) + 1
+
+
 def _snapshot_create() -> str:
     """Create a snapshot with a sequence-numbered comment; return canonical id.
 
@@ -84,7 +89,7 @@ def _snapshot_create() -> str:
     sequence number is derived from the count of existing ark snapshots.
     """
     existing = _snapshots_with_prefix()
-    seq = len(existing) + 1
+    seq = next_snapshot_number(existing)
     comment = f"{TIMESHIFT_SNAPSHOT_PREFIX}-{seq}"
     try:
         result = subprocess.run(
@@ -127,17 +132,20 @@ def _timeshift_delete(snapshot_id: str) -> None:
         )
 
 
+def snapshots_to_prune(existing: set[str]) -> list[str]:
+    """Oldest ark snapshots beyond ARK_SNAPSHOT_RETAIN, oldest first."""
+    if len(existing) <= ARK_SNAPSHOT_RETAIN:
+        return []
+    return sorted(existing)[:-ARK_SNAPSHOT_RETAIN]
+
+
 def _prune_old_snapshots() -> None:
     """Delete ark snapshots beyond the retention limit.
 
     Only snapshots with the ark prefix comment are counted and pruned.
     Manual snapshots (different prefix) are never touched.
     """
-    snaps = _snapshots_with_prefix()
-    if len(snaps) <= ARK_SNAPSHOT_RETAIN:
-        return
-    to_delete = sorted(snaps)[:-ARK_SNAPSHOT_RETAIN]
-    for snap_id in to_delete:
+    for snap_id in snapshots_to_prune(_snapshots_with_prefix()):
         _timeshift_delete(snap_id)
         opslog.info(f"pruned old snapshot {snap_id}")
 

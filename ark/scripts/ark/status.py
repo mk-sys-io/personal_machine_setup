@@ -24,11 +24,13 @@ from ark import (
     STATE_FILE,
     TOMBSTONE_FILE,
     ArkError,
+    StateCorruptError,
     _format_remaining,
     _get_user,
     _snapshots_with_prefix,
     android_lock,
     headwind,
+    read_state,
     read_tombstone,
 )
 
@@ -144,14 +146,14 @@ def _gate_report(
         snapshot_id: str | None = None
         detail: str | None = None
         try:
-            data = json.loads(Path(gate).read_text())
-        except (OSError, ValueError):
+            state = read_state(gate)
+        except StateCorruptError:
             detail = "enable.json unreadable/corrupt"
-        else:
-            if isinstance(data, dict):
-                sid = data.get("snapshot_id")
-                if isinstance(sid, str) and sid:
-                    snapshot_id = sid
+            state = None
+        except ArkError:
+            state = None
+        if state is not None:
+            snapshot_id = state["snapshot_id"]
         return ("ARMED", None, snapshot_id, detail)
     # 2. Gate exists but cannot be read → UNREADABLE, not ARMED, not disarmed.
     if _probe(gate) == "unreadable":
