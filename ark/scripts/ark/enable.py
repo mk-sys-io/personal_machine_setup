@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import immutable_lib
@@ -14,7 +15,7 @@ import netmgr.blocklist.manage
 import opslog
 from cask import lib
 from cask import system as cask_system
-from cask.lib import CaskError
+from cask.lib import CaskError, parse_duration
 
 from ark import (
     ARK_DATA_DIR,
@@ -33,8 +34,11 @@ from ark import (
     headwind,
     postgres,
     preflight,
+    read_state,
     reboot_with_countdown,
+    sudo_member,
 )
+from ark.plan import Plan, Stage
 from ark.prompt import confirm
 
 # ── Enable helpers ────────────────────────────────────────────────────────────
@@ -42,6 +46,21 @@ from ark.prompt import confirm
 
 class _EnableError(ArkError):
     """Fatal enable failure with a user-facing message."""
+
+
+# Errors a shared check may raise and plan_enable records as FAIL instead
+# of propagating. Beyond ArkError/OSError/SubprocessError/ValueError this
+# includes the failures the guards/mode checks actually raise, which are
+# not ArkError subclasses.
+_PLAN_CHECK_ERRORS: tuple[type[Exception], ...] = (
+    ArkError,
+    OSError,
+    subprocess.SubprocessError,
+    ValueError,
+    netmgr.guards.NetworkError,
+    netmgr.guards.PrereqError,
+    mode.ModeError,
+)
 
 
 def _battery_capacity() -> int | None:
@@ -61,13 +80,23 @@ def _battery_capacity() -> int | None:
     return None
 
 
+def battery_report() -> tuple[int | None, bool]:
+    """Pure battery gate result: (capacity, ok) with no logging/raising.
+
+    ok mirrors _gate_battery: no battery present counts as ok (skipped),
+    otherwise capacity must meet BATTERY_THRESHOLD.
+    """
+    capacity = _battery_capacity()
+    return capacity, capacity is None or capacity >= BATTERY_THRESHOLD
+
+
 def _gate_battery() -> None:
     """BATTERY_THRESHOLD gate: hard stop below threshold, skip if no battery."""
-    capacity = _battery_capacity()
+    capacity, ok = battery_report()
     if capacity is None:
         opslog.info("no battery present — battery gate skipped")
         return
-    if capacity < BATTERY_THRESHOLD:
+    if not ok:
         raise netmgr.guards.PrereqError(
             f"battery at {capacity}% — below BATTERY_THRESHOLD "
             f"({BATTERY_THRESHOLD}%)\n"
@@ -182,6 +211,268 @@ def _write_state(snapshot_id: str) -> None:
                 "run: ark abort to roll back"
             )
         raise _EnableError(f"failed to write {STATE_FILE}: {e}\n  {cleanup}") from None
+
+
+@dataclass
+class EnablePlan:
+    """Dry-run enable data collected by plan_enable alongside its Plan."""
+
+    report: Plan
+    baseline_lines: list[str]
+    snapshot_seq: int
+    prune_list: list[str]
+    duration: int | None
+    tle_path: str | None
+
+
+def plan_enable(user: str, duration: str | None = None) -> EnablePlan:
+    """Build the read-only enable plan: checks only, never mutates.
+
+    Runs the preflight gates and shared guard findings, then records the
+    WILL stages in _run_enable mutation order. No opslog session is opened
+    and no mutating helper is called; a shared check may still log.
+    """
+    report = Plan()
+    baseline_lines: list[str] = []
+    tle_path: str | None = None
+    parsed_duration: int | None = None
+    snapshot_seq = 0
+    prune_list: list[str] = []
+    snapshot_listed = False
+
+    # Headwind preflight gates (one stage per GateResult, never printed).
+    try:
+        gate_results = preflight.report(user)
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("preflight", False, str(e))
+    else:
+        for result in gate_results:
+            status = result.status
+            if status in ("OK", "PASS"):
+                report.add_check(result.name, True, result.detail)
+            elif status == "FAIL":
+                report.add_check(result.name, False, result.detail)
+            elif status in ("SKIP", "UNVERIFIED"):
+                report.stages.append(
+                    Stage(
+                        name=result.name,
+                        action="",
+                        fidelity="F1",
+                        status=status,
+                        detail=result.detail,
+                    )
+                )
+            else:
+                detail = (
+                    f"unknown status {status!r}: {result.detail}"
+                    if result.detail
+                    else f"unknown status {status!r}"
+                )
+                report.add_check(result.name, False, detail)
+
+    # Shared guard checks, in the order enable reports them.
+    try:
+        netmgr.guards.check_ark_data_dir()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("ark-data-dir", False, str(e))
+    else:
+        report.add_check("ark-data-dir", True)
+
+    try:
+        netmgr.guards.check_scripts()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("scripts", False, str(e))
+    else:
+        report.add_check("scripts", True)
+
+    try:
+        netmgr.guards.check_blocklist_dnsmasq()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("blocklist-dnsmasq", False, str(e))
+    else:
+        report.add_check("blocklist-dnsmasq", True)
+
+    try:
+        prereq_findings, tle_found = netmgr.guards.prereq_report()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("prerequisites", False, str(e))
+    else:
+        tle_path = tle_found
+        report.add_check(
+            "prerequisites",
+            not prereq_findings,
+            "; ".join(prereq_findings)
+            if prereq_findings
+            else (f"tle: {tle_path}" if tle_path else ""),
+        )
+
+    try:
+        package_managers = netmgr.guards.package_manager_findings()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("package-managers", False, str(e))
+    else:
+        report.add_check(
+            "package-managers",
+            not package_managers,
+            ", ".join(package_managers),
+        )
+
+    try:
+        vpn = netmgr.guards.vpn_findings()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("vpn-artifacts", False, str(e))
+    else:
+        report.add_check("vpn-artifacts", not vpn, "; ".join(vpn))
+
+    try:
+        tunnels = netmgr.guards.tunnel_findings()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("active-tunnels", False, str(e))
+    else:
+        report.add_check("active-tunnels", not tunnels, "; ".join(tunnels))
+
+    try:
+        allowlist = netmgr.guards.allowlist_findings()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("allowlist", False, str(e))
+    else:
+        report.add_check("allowlist", not allowlist, "; ".join(allowlist))
+
+    try:
+        exempted, current_lines = netmgr.guards.drift_report()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("package-drift", False, str(e))
+    else:
+        baseline_lines = current_lines
+        report.add_check(
+            "package-drift",
+            True,
+            f"kernel rollover exempted: {', '.join(exempted)}" if exempted else "",
+        )
+
+    try:
+        netmgr.guards.require_unrestricted()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("unrestricted-mode", False, str(e))
+    else:
+        report.add_check("unrestricted-mode", True)
+
+    try:
+        capacity, battery_ok = battery_report()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("battery", False, str(e))
+    else:
+        if capacity is None:
+            battery_detail = "no battery present — battery gate skipped"
+        elif battery_ok:
+            battery_detail = f"battery {capacity}% ≥ threshold {BATTERY_THRESHOLD}%"
+        else:
+            battery_detail = (
+                f"battery at {capacity}% — below BATTERY_THRESHOLD "
+                f"({BATTERY_THRESHOLD}%)"
+            )
+        report.add_check("battery", battery_ok, battery_detail)
+
+    try:
+        abort.timeshift_exclusive()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("timeshift-exclusive", False, str(e))
+    else:
+        report.add_check("timeshift-exclusive", True)
+
+    try:
+        state = read_state(required=False)
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("abort-gate", False, str(e))
+    else:
+        report.add_check(
+            "abort-gate",
+            state is None,
+            ""
+            if state is None
+            else f"armed: snapshot {state['snapshot_id']} ({STATE_FILE})",
+        )
+
+    try:
+        current_mode = mode.read()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("mode", False, str(e))
+    else:
+        report.add_check("mode", current_mode == "unrestricted", current_mode)
+
+    try:
+        existing = _snapshots_with_prefix()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("timeshift-snapshots", False, str(e))
+    else:
+        snapshot_seq = next_snapshot_number(existing)
+        prune_list = snapshots_to_prune(existing)
+        snapshot_listed = True
+        report.add_check(
+            "timeshift-snapshots",
+            True,
+            f"{len(existing)} existing; next "
+            f"{TIMESHIFT_SNAPSHOT_PREFIX}-{snapshot_seq}",
+        )
+
+    if duration is None:
+        report.add_unverified("TLE duration not selected")
+    else:
+        try:
+            parsed_duration = parse_duration(duration)
+        except ValueError as e:
+            report.add_check("tle-duration", False, str(e))
+        else:
+            report.add_check("tle-duration", True, f"{duration} ({parsed_duration}s)")
+
+    try:
+        member = sudo_member(user)
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("sudo-membership", False, str(e))
+    else:
+        report.add_check(
+            "sudo-membership",
+            member,
+            f"{user} in sudo group" if member else f"{user} not in sudo group",
+        )
+
+    # Planned mutations in _run_enable order. The PostgreSQL stop/start
+    # pair is split around the snapshot + state write, exactly as
+    # _run_enable runs them.
+    report.add_will("stop PostgreSQL for the snapshot")
+    if snapshot_listed:
+        report.add_will(f"create snapshot {TIMESHIFT_SNAPSHOT_PREFIX}-{snapshot_seq}")
+    else:
+        report.add_will("create rollback snapshot")
+    report.add_will(f"write {STATE_FILE} and append armed journal entry")
+    report.add_will("start PostgreSQL")
+    if snapshot_listed and prune_list:
+        report.add_will(f"prune old snapshots: {', '.join(prune_list)}")
+    elif snapshot_listed:
+        report.add_will("prune old snapshots (none beyond retention)")
+    else:
+        report.add_will("prune old snapshots")
+    report.add_will("rotate Headwind admin password")
+    report.add_will("cask credentials and randomize root password")
+    report.add_will("configure focused DNS")
+    report.add_will("apply focused firewall")
+    report.add_will("deploy network wrappers")
+    report.add_will("deploy browser policies")
+    report.add_will("lock host ADB access")
+    report.add_will("wipe user traces")
+    report.add_will("write focused mode")
+    report.add_will(f"remove {user} from sudo group")
+    report.add_will("close abort gate")
+    report.add_will("reboot")
+
+    return EnablePlan(
+        report=report,
+        baseline_lines=baseline_lines,
+        snapshot_seq=snapshot_seq,
+        prune_list=prune_list,
+        duration=parsed_duration,
+        tle_path=tle_path,
+    )
 
 
 def cmd_enable() -> None:
