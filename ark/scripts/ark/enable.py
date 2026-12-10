@@ -685,7 +685,14 @@ def cmd_enable(*, plan: bool = False) -> None:
         print(p.report.render())
         sys.exit(p.report.exit_code)
     try:
-        _run_enable()
+        p = plan_enable(_get_user(), stream=True)
+        if p.report.failed:
+            first_fail = next(
+                stage for stage in p.report.stages if stage.status == "FAIL"
+            )
+            fail_session("enable", first_fail.detail)
+        else:
+            _run_enable(p)
     except ArkError as e:
         fail_session("enable", str(e))
     except mode.ModeError as e:
@@ -708,59 +715,13 @@ def cmd_enable(*, plan: bool = False) -> None:
         sys.exit(130)
 
 
-def _run_enable() -> None:
+def _run_enable(plan: EnablePlan) -> None:
     user = _get_user()
-
-    # ── Phase 1 — Preflight (no state mutation) ───────────────────────────────
-    opslog.set_step("Headwind preflight")
-    ok, failed = preflight.run(user)
-    if not ok:
-        raise _EnableError(
-            f"Headwind preflight failed at gate '{failed or 'unknown'}'\n"
-            "  Fix the failing gate above, then re-run: sudo ark enable"
-        )
-
-    opslog.set_step("Preflight")
-    netmgr.guards.check_ark_data_dir()
-    opslog.ok("ark data dir present")
-    netmgr.guards.check_scripts()
-    opslog.ok("scripts executable")
-    netmgr.guards.check_blocklist_dnsmasq()
-    opslog.ok("blocklist.dnsmasq.conf present")
-    counts = netmgr.blocklist.manage.blocklist_counts()
-    opslog.ok(
-        f"blocklist ready: custom {counts['custom']}, "
-        f"upstream {counts['upstream']} ({counts['sources']} sources), "
-        f"exemptions {counts['exemptions']}, generated {counts['generated']} domains"
-    )
-    netmgr.guards.audit_package_managers()
-    opslog.ok("no conflicting package managers")
-    netmgr.guards.audit_vpn_evidence()
-    opslog.ok("no VPN artifacts detected")
-    netmgr.guards.audit_active_tunnels()
-    opslog.ok("no active tunnel interfaces")
-    findings, current_lines = netmgr.guards.drift_report()
-    if findings:
-        opslog.warn("kernel rollover exempted from drift gate: " + ", ".join(findings))
-    else:
-        opslog.ok("no package drift since last baseline")
-    _gate_battery()
-    tle_bin = netmgr.guards.check_prereqs()
-    opslog.ok("network + credential prerequisites pass")
-    abort.timeshift_exclusive()
-    opslog.ok("timeshift ark-exclusive")
-
-    current = mode.read()
-    if current != "unrestricted":
-        raise _EnableError(f"cannot enable from {current} mode")
-    if Path(STATE_FILE).exists():
-        raise _EnableError(
-            f"abort gate already armed: {STATE_FILE}\n"
-            "  Roll back the interrupted enable first: sudo ark abort"
-        )
+    tle_bin = plan.tle_path or ""
 
     # ── Phase 2 — Confirmations + snapshot + state file ───────────────────────
     opslog.set_step("Impact confirmation")
+    counts = netmgr.blocklist.manage.blocklist_counts()
     print("\n  Enable Focus Mode\n", file=sys.stderr)
     print("  State: unrestricted -> focused\n", file=sys.stderr)
     print("  This will:", file=sys.stderr)
@@ -822,7 +783,7 @@ def _run_enable() -> None:
             sys.exit(1)
         print("  Invalid choice", file=sys.stderr)
 
-    netmgr.guards.write_package_baseline(current_lines)
+    netmgr.guards.write_package_baseline(plan.baseline_lines)
     opslog.ok("package baseline captured")
 
     # ── Phase 4 — Quiesce PostgreSQL, snapshot, arm the gate ──────────────────
