@@ -77,9 +77,15 @@ def rotate_authtoken() -> str:
 # ── Database access ───────────────────────────────────────────────────────────
 
 
-def _psql(sql: str, timeout: int = 15) -> str:
-    """Run one statement as postgres over the local socket; return stdout."""
-    argv = [
+def _psql(sql: str = "", timeout: int = 15, stdin: str | None = None) -> str:
+    """Run one statement as postgres over the local socket; return stdout.
+
+    When `stdin` is given, the SQL is fed via stdin (`psql -f -`) so
+    secret-bearing statements (password hashes, auth tokens) never appear
+    in argv; `ON_ERROR_STOP=1` preserves fail-on-error behaviour for the
+    script path. Otherwise `sql` is passed via `-c` as before.
+    """
+    base_argv = [
         "sudo",
         "-n",
         "-u",
@@ -90,12 +96,21 @@ def _psql(sql: str, timeout: int = 15) -> str:
         str(PG_PORT),
         "-d",
         DATABASE,
-        "-tAc",
-        sql,
     ]
+    if stdin is not None:
+        argv = [*base_argv, "-tA", "-v", "ON_ERROR_STOP=1", "-f", "-"]
+        input_data: str | None = stdin
+    else:
+        argv = [*base_argv, "-tAc", sql]
+        input_data = None
     try:
         p = subprocess.run(
-            argv, capture_output=True, text=True, check=False, timeout=timeout
+            argv,
+            input=input_data,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
         )
     except OSError as e:
         raise HeadwindError(f"cannot run psql: {e}") from None
@@ -107,8 +122,8 @@ def _psql(sql: str, timeout: int = 15) -> str:
     return p.stdout.strip()
 
 
-def psql_rows(sql: str) -> list[str]:
-    return [line for line in _psql(sql).splitlines() if line.strip()]
+def psql_rows(sql: str = "", stdin: str | None = None) -> list[str]:
+    return [line for line in _psql(sql, stdin=stdin).splitlines() if line.strip()]
 
 
 def _stored_hash() -> str:
@@ -152,10 +167,11 @@ def _write_password(password: str, *, rotate: bool = True) -> None:
             raise HeadwindError(f"internal: authtoken {token!r} is not 32 hex")
         fields.insert(1, f"authToken='{token}'")
 
-    got = _psql(
+    sql = (
         f"UPDATE users SET {', '.join(fields)} "
-        f"WHERE login='{ADMIN_LOGIN}' RETURNING login"
+        f"WHERE login='{ADMIN_LOGIN}' RETURNING login;"
     )
+    got = _psql(stdin=sql)
     if got != ADMIN_LOGIN:
         raise HeadwindError(
             f"admin row not updated (psql returned {got!r}) — expected exactly "

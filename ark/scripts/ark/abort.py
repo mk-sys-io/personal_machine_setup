@@ -42,6 +42,7 @@ from ark import (
     postgres,
     read_tombstone,
 )
+from ark.prompt import confirm
 
 # ── Paths (gomplate-rendered at deploy; repo source keeps the markers) ───────
 
@@ -88,20 +89,6 @@ class EnableState(TypedDict):
 
 class AbortError(ArkError):
     """Fatal abort-flow failure with a user-facing recovery hint."""
-
-
-def _confirm(prompt: str, *, default: bool = False) -> bool:
-    """y/N prompt. KeyboardInterrupt propagates; EOF falls back to default."""
-    print(prompt, end="", file=sys.stderr)
-    try:
-        answer = input().strip().lower()
-    except EOFError:
-        return default
-    if answer in ("y", "yes"):
-        return True
-    if answer in ("n", "no"):
-        return False
-    return default
 
 
 # ── Subprocess helper ─────────────────────────────────────────────────────────
@@ -381,7 +368,7 @@ def run(args: argparse.Namespace) -> int:
             "This will roll back root password, sudo, configs, and mode.",
             file=sys.stderr,
         )
-        if not _confirm("Proceed? [y/N] ", default=False):
+        if not confirm("Proceed? [y/N] "):
             print("Cancelled.", file=sys.stderr)
             opslog.end_session("abort", "CANCELLED")
             return 1

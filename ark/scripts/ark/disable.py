@@ -31,6 +31,7 @@ from ark import (
     headwind,
     reboot_with_countdown,
 )
+from ark.prompt import confirm
 
 # ── Disable helpers ───────────────────────────────────────────────────────────
 
@@ -58,7 +59,8 @@ def _usermod_password_fallback() -> None:
     """usermod -p <openssl -6 hash> fallback when chpasswd -c fails."""
     try:
         h = subprocess.run(
-            ["openssl", "passwd", "-6", DISABLE_ROOT_PASSWORD],
+            ["openssl", "passwd", "-6", "-stdin"],
+            input=f"{DISABLE_ROOT_PASSWORD}\n",
             capture_output=True,
             text=True,
             timeout=30,
@@ -313,6 +315,15 @@ def _run_disable() -> None:
 
     opslog.set_step("TLE gate")
     _tle_gate()
+
+    if not confirm(
+        "Disable will restore sudo, unlock ADB, reset root password, "
+        "reset Headwind admin, switch network to unrestricted, and reboot. "
+        "Proceed? [y/N] "
+    ):
+        print("Cancelled.", file=sys.stderr)
+        opslog.end_session("disable", "CANCELLED")
+        sys.exit(1)
 
     opslog.set_step("Cask verification")
     cask_path = os.path.join(lib.CASK_DIR, "system.cask")

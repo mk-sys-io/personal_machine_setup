@@ -35,26 +35,13 @@ from ark import (
     preflight,
     reboot_with_countdown,
 )
+from ark.prompt import confirm
 
 # ── Enable helpers ────────────────────────────────────────────────────────────
 
 
 class _EnableError(ArkError):
     """Fatal enable failure with a user-facing message."""
-
-
-def _confirm(prompt: str, *, default: bool = False) -> bool:
-    """y/N prompt. KeyboardInterrupt propagates; EOF falls back to default."""
-    print(prompt, end="", file=sys.stderr)
-    try:
-        answer = input().strip().lower()
-    except EOFError:
-        return default
-    if answer in ("y", "yes"):
-        return True
-    if answer in ("n", "no"):
-        return False
-    return default
 
 
 def _battery_capacity() -> int | None:
@@ -297,7 +284,7 @@ def _run_enable() -> None:
         "until the timelock expires (netmgr sources/blocklist edits "
         "are unrestricted-only)"
     )
-    if not _confirm("  Proceed? [y/N] ", default=False):
+    if not confirm("  Proceed? [y/N] "):
         opslog.end_session("enable", "CANCELLED")
         sys.exit(1)
 
