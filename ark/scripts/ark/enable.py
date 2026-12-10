@@ -51,16 +51,21 @@ class _EnableError(ArkError):
 
 # Errors a shared check may raise and plan_enable records as FAIL instead
 # of propagating. Beyond ArkError/OSError/SubprocessError/ValueError this
-# includes the failures the guards/mode and artifact/credential checks
-# actually raise (cask, wrapper, immutable), which are not ArkError
-# subclasses.
+# includes the failures the guard wrappers actually raise in the live path
+# (NetworkError/PrereqError from guards, AbortError from
+# abort.timeshift_exclusive, ModeError from require_unrestricted) and the
+# artifact/credential checks (cask, wrapper, immutable), which are not
+# ArkError subclasses. KeyboardInterrupt (BaseException) is never caught.
 _PLAN_CHECK_ERRORS: tuple[type[Exception], ...] = (
     ArkError,
+    abort.AbortError,
     OSError,
     subprocess.SubprocessError,
     ValueError,
+    RuntimeError,
     netmgr.guards.NetworkError,
     netmgr.guards.PrereqError,
+    netmgr.guards.UsageError,
     mode.ModeError,
     CaskError,
     netmgr.wrappers.WrapperError,
@@ -230,12 +235,17 @@ class EnablePlan:
     tle_path: str | None
 
 
-def plan_enable(user: str, duration: str | None = None) -> EnablePlan:
+def plan_enable(
+    user: str, duration: str | None = None, stream: bool = False
+) -> EnablePlan:
     """Build the read-only enable plan: checks only, never mutates.
 
-    Runs the preflight gates and shared guard findings, then records the
-    WILL stages in _run_enable mutation order. No opslog session is opened
-    and no mutating helper is called; a shared check may still log.
+    Runs the preflight gates and the shared guard wrappers _run_enable
+    uses (one check per guard; FAIL details are the exact str(e) the live
+    path raises), then records the WILL stages in _run_enable mutation
+    order. With stream, preflight GATE lines print exactly as
+    preflight.run() prints them. No opslog session is opened and no
+    mutating helper is called; a shared check may still log.
     """
     report = Plan()
     baseline_lines: list[str] = []
@@ -245,9 +255,13 @@ def plan_enable(user: str, duration: str | None = None) -> EnablePlan:
     prune_list: list[str] = []
     snapshot_listed = False
 
-    # Headwind preflight gates (one stage per GateResult, never printed).
+    # Headwind preflight gates (one stage per GateResult). When streaming,
+    # GATE lines print exactly as in the live preflight.run() path.
     try:
-        gate_results = preflight.report(user)
+        if stream:
+            gate_results = preflight.report(user, on_result=preflight._gate_line)
+        else:
+            gate_results = preflight.report(user)
     except _PLAN_CHECK_ERRORS as e:
         report.add_check("preflight", False, str(e))
     else:
@@ -298,50 +312,43 @@ def plan_enable(user: str, duration: str | None = None) -> EnablePlan:
         report.add_check("blocklist-dnsmasq", True)
 
     try:
-        prereq_findings, tle_found = netmgr.guards.prereq_report()
+        tle_path = netmgr.guards.check_prereqs()
     except _PLAN_CHECK_ERRORS as e:
         report.add_check("prerequisites", False, str(e))
     else:
-        tle_path = tle_found
         report.add_check(
             "prerequisites",
-            not prereq_findings,
-            "; ".join(prereq_findings)
-            if prereq_findings
-            else (f"tle: {tle_path}" if tle_path else ""),
+            True,
+            f"tle: {tle_path}" if tle_path else "",
         )
 
     try:
-        package_managers = netmgr.guards.package_manager_findings()
+        netmgr.guards.audit_package_managers()
     except _PLAN_CHECK_ERRORS as e:
         report.add_check("package-managers", False, str(e))
     else:
-        report.add_check(
-            "package-managers",
-            not package_managers,
-            ", ".join(package_managers),
-        )
+        report.add_check("package-managers", True)
 
     try:
-        vpn = netmgr.guards.vpn_findings()
+        netmgr.guards.audit_vpn_evidence()
     except _PLAN_CHECK_ERRORS as e:
         report.add_check("vpn-artifacts", False, str(e))
     else:
-        report.add_check("vpn-artifacts", not vpn, "; ".join(vpn))
+        report.add_check("vpn-artifacts", True)
 
     try:
-        tunnels = netmgr.guards.tunnel_findings()
+        netmgr.guards.audit_active_tunnels()
     except _PLAN_CHECK_ERRORS as e:
         report.add_check("active-tunnels", False, str(e))
     else:
-        report.add_check("active-tunnels", not tunnels, "; ".join(tunnels))
+        report.add_check("active-tunnels", True)
 
     try:
-        allowlist = netmgr.guards.allowlist_findings()
+        netmgr.guards.check_allowlist_nonempty()
     except _PLAN_CHECK_ERRORS as e:
         report.add_check("allowlist", False, str(e))
     else:
-        report.add_check("allowlist", not allowlist, "; ".join(allowlist))
+        report.add_check("allowlist", True)
 
     try:
         exempted, current_lines = netmgr.guards.drift_report()
@@ -363,20 +370,11 @@ def plan_enable(user: str, duration: str | None = None) -> EnablePlan:
         report.add_check("unrestricted-mode", True)
 
     try:
-        capacity, battery_ok = battery_report()
+        _gate_battery()
     except _PLAN_CHECK_ERRORS as e:
         report.add_check("battery", False, str(e))
     else:
-        if capacity is None:
-            battery_detail = "no battery present — battery gate skipped"
-        elif battery_ok:
-            battery_detail = f"battery {capacity}% ≥ threshold {BATTERY_THRESHOLD}%"
-        else:
-            battery_detail = (
-                f"battery at {capacity}% — below BATTERY_THRESHOLD "
-                f"({BATTERY_THRESHOLD}%)"
-            )
-        report.add_check("battery", battery_ok, battery_detail)
+        report.add_check("battery", True)
 
     try:
         abort.timeshift_exclusive()
