@@ -272,6 +272,14 @@ def restore_prep() -> None:
             )
 
 
+def _describe_clear_target(path: str) -> str:
+    """One would-clear target with existence/immutable markers (dry-run only)."""
+    if not os.path.lexists(path):
+        return f"{path} [missing]"
+    status = "immutable" if immutable_lib.is_immutable(path) else "not immutable"
+    return f"{path} [{status}]"
+
+
 # ── Restore ───────────────────────────────────────────────────────────────────
 
 
@@ -379,14 +387,12 @@ def run(args: argparse.Namespace) -> int:
                 report.add_check(
                     "postgresql-active", True, "active" if active else "inactive"
                 )
-            # Would-clear list: the exact _scan_immutable paths (lsattr -R).
-            try:
-                immutable_paths = _scan_immutable(ARK_DATA_DIR)
-            except ArkError as e:
-                report.add_check("immutable-scan", False, str(e))
-                print(report.render())
-                return report.exit_code
-            would_clear = ", ".join(immutable_paths) if immutable_paths else "(none)"
+            # Would-clear list: exactly restore_prep()'s clear targets
+            # (_CLEAR_PATHS + RESOLV_CONF), not a recursive immutable scan
+            # (which can include unrelated +i files under ARK_DATA_DIR).
+            would_clear = ", ".join(
+                _describe_clear_target(path) for path in (*_CLEAR_PATHS, RESOLV_CONF)
+            )
             report.add_will(f"clear immutable flags on {would_clear}")
             report.add_will("stop postgresql@17-main")
             report.add_will(f"timeshift --restore {state['snapshot_id']}")
@@ -420,8 +426,15 @@ def run(args: argparse.Namespace) -> int:
         opslog.set_step("Restore")
         restore(state["snapshot_id"])
     except ArkError as e:
+        if dry_run:
+            # Null opslog would discard fail_session's message; show it.
+            print(str(e), file=sys.stderr)
+            return 1
         fail_session("abort", str(e))
     except immutable_lib.ImmutableError as e:
+        if dry_run:
+            print(f"restore prep failed: {e}", file=sys.stderr)
+            return 1
         fail_session("abort", f"restore prep failed: {e}")
     except KeyboardInterrupt:
         opslog.end_session("abort", "CANCELLED")
