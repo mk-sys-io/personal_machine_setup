@@ -38,6 +38,49 @@ class UsageError(Exception):
 # ── Network checks ────────────────────────────────────────────────────────────
 
 
+def _typed_prereq_findings() -> tuple[list[tuple[type[Exception], str]], str | None]:
+    typed: list[tuple[type[Exception], str]] = []
+    tle_path: str | None = None
+    try:
+        tle_path = find_tle()
+    except (NetworkError, PrereqError) as exc:
+        typed.append((type(exc), str(exc)))
+    try:
+        _check_dns_resolution(DRAND_HOST)
+    except (NetworkError, PrereqError) as exc:
+        typed.append((type(exc), str(exc)))
+    try:
+        _check_tcp_connectivity(DRAND_HOST)
+    except (NetworkError, PrereqError) as exc:
+        typed.append((type(exc), str(exc)))
+    if tle_path is not None:
+        try:
+            _check_tle_metadata(tle_path)
+        except (NetworkError, PrereqError) as exc:
+            typed.append((type(exc), str(exc)))
+    try:
+        require_openssl()
+    except (NetworkError, PrereqError) as exc:
+        typed.append((type(exc), str(exc)))
+    try:
+        require_chpasswd()
+    except (NetworkError, PrereqError) as exc:
+        typed.append((type(exc), str(exc)))
+    return typed, tle_path
+
+
+def prereq_report() -> tuple[list[str], str | None]:
+    """Collect every prerequisite finding instead of raising on the first.
+
+    Runs the tle lookup, DNS, TCP, TLE-metadata, and openssl/chpasswd
+    sub-checks in their original order; a missing tle skips only the
+    metadata check. Returns (findings, tle_path), where tle_path is None
+    only when the tle lookup itself failed (and is then among findings).
+    """
+    typed, tle_path = _typed_prereq_findings()
+    return [message for _, message in typed], tle_path
+
+
 def check_prereqs() -> str:
     """Verify DNS, TCP, TLE metadata, and the openssl/chpasswd tool gates.
 
@@ -45,13 +88,11 @@ def check_prereqs() -> str:
     Absorbs the openssl/chpasswd binary gates so `ark enable` keeps its
     precondition set (audit H2).
     """
-    tle = find_tle()
-    _check_dns_resolution(DRAND_HOST)
-    _check_tcp_connectivity(DRAND_HOST)
-    _check_tle_metadata(tle)
-    require_openssl()
-    require_chpasswd()
-    return str(tle)
+    typed, tle_path = _typed_prereq_findings()
+    if typed:
+        exc_type, message = typed[0]
+        raise exc_type(message)
+    return tle_path if tle_path is not None else find_tle()
 
 
 def _check_dns_resolution(host: str, *, retries: int = 2, delay: int = 3) -> None:
@@ -128,7 +169,8 @@ def check_blocklist_dnsmasq() -> None:
         )
 
 
-def audit_package_managers() -> None:
+def package_manager_findings() -> list[str]:
+    """Return conflicting package managers/paths found, in check order."""
     blockers = ["flatpak", "snap", "nix"]
     found = [name for name in blockers if shutil.which(name)]
     extra_paths = [
@@ -137,6 +179,11 @@ def audit_package_managers() -> None:
         "/nix/var/nix/profiles/default/bin/nix",
     ]
     found += [p for p in extra_paths if os.path.isfile(p)]
+    return found
+
+
+def audit_package_managers() -> None:
+    found = package_manager_findings()
     if found:
         raise PrereqError(f"conflicting package managers detected: {', '.join(found)}")
 
@@ -198,8 +245,8 @@ USER_BIN_DIRS = [Path.home() / d for d in (".local/bin", "go/bin", ".cargo/bin",
 _DPKG_QUERY = ["dpkg-query", "-W", "-f", chr(36) + "{Package}\n"]
 
 
-def audit_vpn_evidence() -> None:
-    """Gate: refuse ark enable if VPN artifacts are present on the system."""
+def vpn_findings() -> list[str]:
+    """Return every VPN-evidence finding, in the order the checks run."""
     found: list[str] = []
 
     # 1. dpkg packages
@@ -253,6 +300,12 @@ def audit_vpn_evidence() -> None:
         except PermissionError:
             pass
 
+    return found
+
+
+def audit_vpn_evidence() -> None:
+    """Gate: refuse ark enable if VPN artifacts are present on the system."""
+    found = vpn_findings()
     if found:
         remediation = "\n".join(f"  {item}" for item in found)
         raise PrereqError(
@@ -263,8 +316,8 @@ def audit_vpn_evidence() -> None:
 # ── Active Tunnel Gate ───────────────────────────────────────────────────────
 
 
-def audit_active_tunnels() -> None:
-    """Gate: refuse ark enable if tun/tap/wg interfaces are active."""
+def tunnel_findings() -> list[str]:
+    """Return every active-tunnel finding, in the order the checks run."""
     found: list[str] = []
 
     # 1. tun/tap — detect by tun_flags file presence (type-based, not name)
@@ -294,6 +347,12 @@ def audit_active_tunnels() -> None:
     except (subprocess.SubprocessError, FileNotFoundError, ValueError):
         pass
 
+    return found
+
+
+def audit_active_tunnels() -> None:
+    """Gate: refuse ark enable if tun/tap/wg interfaces are active."""
+    found = tunnel_findings()
     if found:
         remediation = "\n".join(f"  {item}" for item in found)
         raise PrereqError(
@@ -435,15 +494,20 @@ def _count_domains(path: Path) -> int:
     return count
 
 
-def check_allowlist_nonempty() -> None:
+def allowlist_findings() -> list[str]:
+    """Return the empty-allowlist finding, or [] when a locked file is non-empty."""
     locked_dir = Path(ARK_DATA) / "domains" / "locked"
     for name in ["infra.txt", "base.txt", "session.txt"]:
         path = locked_dir / name
         if path.exists() and _count_domains(path) > 0:
-            return
-    raise PrereqError(
-        "allowlist is empty — add domains to infra.txt/base.txt/session.txt"
-    )
+            return []
+    return ["allowlist is empty — add domains to infra.txt/base.txt/session.txt"]
+
+
+def check_allowlist_nonempty() -> None:
+    findings = allowlist_findings()
+    if findings:
+        raise PrereqError(findings[0])
 
 
 def find_tle() -> str:
