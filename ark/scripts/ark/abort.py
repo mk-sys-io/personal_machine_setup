@@ -42,6 +42,7 @@ from ark import (
     read_state,
     read_tombstone,
 )
+from ark.plan import Plan
 from ark.prompt import confirm
 
 # ── Paths (gomplate-rendered at deploy; repo source keeps the markers) ───────
@@ -292,9 +293,16 @@ def restore(snapshot_id: str) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
-    """Execute the abort flow. 0 = clean exit, 1 = failure (logged FAILED)."""
-    opslog.configure("ark", file=ARK_LOG, mode="w", base_dir=ARK_DATA_DIR)
-    opslog.session("abort")
+    """Execute the abort flow. 0 = clean exit, 1 = failure (logged FAILED).
+
+    With ``args.dry_run`` the read-only plan is printed instead: no opslog
+    configure/session here (main configured the null sink), no prompt, and
+    none of restore_prep/postgres.stop/restore/reboot run.
+    """
+    dry_run = getattr(args, "dry_run", False)
+    if not dry_run:
+        opslog.configure("ark", file=ARK_LOG, mode="w", base_dir=ARK_DATA_DIR)
+        opslog.session("abort")
     try:
         opslog.set_step("Gate")
         state = read_state()
@@ -325,10 +333,70 @@ def run(args: argparse.Namespace) -> int:
             return 0
 
         opslog.ok(f"Armed — enable.json present (snapshot {state['snapshot_id']})")
-        check_gates()
+        try:
+            check_gates()
+        except ArkError as e:
+            if not dry_run:
+                raise
+            report = Plan()
+            report.add_check(
+                "abort-gate", True, f"armed: snapshot {state['snapshot_id']}"
+            )
+            report.add_check("abort-gates", False, str(e))
+            print(report.render())
+            return report.exit_code
 
         opslog.set_step("Snapshot contract")
-        verify_snapshot(state["snapshot_id"])
+        try:
+            verify_snapshot(state["snapshot_id"])
+        except ArkError as e:
+            if not dry_run:
+                raise
+            report = Plan()
+            report.add_check(
+                "abort-gate", True, f"armed: snapshot {state['snapshot_id']}"
+            )
+            report.add_check("abort-gates", True)
+            report.add_check("snapshot", False, str(e))
+            print(report.render())
+            return report.exit_code
+
+        if dry_run:
+            report = Plan()
+            report.add_check(
+                "abort-gate", True, f"armed: snapshot {state['snapshot_id']}"
+            )
+            report.add_check("abort-gates", True)
+            report.add_check("snapshot", True, state["snapshot_id"])
+            # Informational: live abort stops PostgreSQL either way (stopping
+            # an inactive unit is a no-op), so record its state, never fail
+            # on inactive alone.
+            try:
+                active = postgres.is_active()
+            except ArkError as e:
+                report.add_check("postgresql-active", False, str(e))
+            else:
+                report.add_check(
+                    "postgresql-active", True, "active" if active else "inactive"
+                )
+            # Would-clear list: the exact _scan_immutable paths (lsattr -R).
+            try:
+                immutable_paths = _scan_immutable(ARK_DATA_DIR)
+            except ArkError as e:
+                report.add_check("immutable-scan", False, str(e))
+                print(report.render())
+                return report.exit_code
+            would_clear = ", ".join(immutable_paths) if immutable_paths else "(none)"
+            report.add_will(f"clear immutable flags on {would_clear}")
+            report.add_will("stop postgresql@17-main")
+            report.add_will(f"timeshift --restore {state['snapshot_id']}")
+            report.add_will("reboot")
+            report.add_unverified("rsync restore")
+            report.add_unverified("restore hooks")
+            report.add_unverified("postgres stop")
+            report.add_unverified("reboot")
+            print(report.render())
+            return report.exit_code
 
         print(f"Abort will restore snapshot: {state['snapshot_id']}", file=sys.stderr)
         print(

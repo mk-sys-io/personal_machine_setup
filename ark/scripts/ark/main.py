@@ -37,7 +37,14 @@ def main() -> None:
         action="store_true",
         help="Print the read-only disable plan and exit (no changes)",
     )
-    subs.add_parser("abort", help="Roll back an incomplete enable (snapshot restore)")
+    abort_parser = subs.add_parser(
+        "abort", help="Roll back an incomplete enable (snapshot restore)"
+    )
+    abort_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the read-only abort plan and exit (no changes)",
+    )
     logs_parser = subs.add_parser("logs", help="Show command logs")
     logs_parser.add_argument(
         "log_cmd",
@@ -73,10 +80,12 @@ def main() -> None:
 
     # TTY gate (after parse so --help works headless): interactive commands
     # need a terminal; `logs` and `status` are read-only and are the headless
-    # post-mortem / status tools, so they are exempt. `enable --dry-run` and
-    # `disable --dry-run` are read-only too, so they are exempt; plain
-    # `enable`/`disable` are not.
-    dry_run = args.command in ("enable", "disable") and getattr(args, "dry_run", False)
+    # post-mortem / status tools, so they are exempt. `abort --dry-run`,
+    # `enable --dry-run`, and `disable --dry-run` are read-only too, so they
+    # are exempt; plain `abort`/`enable`/`disable` are not.
+    dry_run = args.command in ("enable", "disable", "abort") and getattr(
+        args, "dry_run", False
+    )
     if (
         args.command not in ("logs", "status")
         and not dry_run
@@ -100,7 +109,12 @@ def _dispatch(args: argparse.Namespace) -> None:
     # configures abort.log itself, logs is read-only (configuring opslog would
     # truncate the very log it reads — mode="w"), and status never writes a
     # log (read-only report; a session here would create a stray status.log).
+    # `abort --dry-run` is read-only: configure the null sink instead, so no
+    # log file is created or truncated and no session is opened (abort.run
+    # also skips its own configure/session when dry_run).
     if args.command == "abort":
+        if getattr(args, "dry_run", False):
+            opslog.configure_null()
         sys.exit(cmd_abort_run(args))
     if args.command == "logs":
         cmd_logs(args)
