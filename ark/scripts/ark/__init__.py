@@ -213,7 +213,9 @@ def read_state(path: str = STATE_FILE, *, required: bool = True) -> EnableState 
             )
         return None
     return EnableState(
-        snapshot_id=snapshot_id,
+        # Ark-internal snapshot ids are canonical display form; normalize any
+        # stored spelling on read so callers see one invariant.
+        snapshot_id=_canonical(snapshot_id),
         mode=str(data.get("mode", "")),
         started_at=str(data.get("started_at", "")),
     )
@@ -268,11 +270,28 @@ _ROW_RE = re.compile(
 
 
 def _canonical(name: str) -> str:
-    """Normalize a snapshot name to `YYYY-MM-DD HH:MM:SS` (locale-stable)."""
+    """Normalize a snapshot name to `YYYY-MM-DD HH:MM:SS` (locale-stable).
+
+    This is the Ark-internal snapshot-id form used in state files, status,
+    logs, and comparisons. Convert to the Timeshift on-disk/CLI form with
+    `_snapshot_disk_name()` at the subprocess boundary.
+    """
     m = _SNAPSHOT_RE.search(name)
     if not m:
         return name.strip()
     return f"{m.group(1)} {m.group(2)}:{m.group(3)}:{m.group(4)}"
+
+
+def _snapshot_disk_name(name: str) -> str:
+    """Timeshift on-disk/CLI snapshot name `YYYY-MM-DD_HH-MM-SS`.
+
+    Accepts either the canonical display form or an already-disk-form name
+    (idempotent); unparseable names pass through stripped.
+    """
+    m = _SNAPSHOT_RE.search(name)
+    if not m:
+        return name.strip()
+    return f"{m.group(1)}_{m.group(2)}-{m.group(3)}-{m.group(4)}"
 
 
 def parse_list(output: str) -> set[str]:

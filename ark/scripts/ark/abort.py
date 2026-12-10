@@ -35,6 +35,7 @@ import opslog
 from ark import (
     ArkError,
     _canonical,
+    _snapshot_disk_name,
     _snapshots_with_prefix,
     fail_session,
     parse_list,
@@ -137,7 +138,7 @@ def verify_snapshot(snapshot_id: str) -> None:
         return
 
     backup_root = _backup_root(result.stdout)
-    disk_name = snapshot_id.replace(" ", "_").replace(":", "-")
+    disk_name = _snapshot_disk_name(snapshot_id)
     if backup_root is None or not (backup_root / disk_name).is_dir():
         message = (
             f"recorded snapshot {snapshot_id} was already deleted — abort "
@@ -289,7 +290,14 @@ def restore(snapshot_id: str) -> None:
     """Non-interactive online restore. Never returns on success (timeshift
     forces a reboot); any return is a failure path — no log after the call."""
     result = _run(
-        [TIMESHIFT_BIN, "--restore", "--snapshot", snapshot_id, "--scripted", "--yes"],
+        [
+            TIMESHIFT_BIN,
+            "--restore",
+            "--snapshot",
+            _snapshot_disk_name(snapshot_id),
+            "--scripted",
+            "--yes",
+        ],
         timeout=_RESTORE_TIMEOUT,
     )
     detail = result.stderr.strip() or result.stdout.strip() or "no output"
@@ -397,7 +405,9 @@ def run(args: argparse.Namespace) -> int:
             )
             report.add_will(f"clear immutable flags on {would_clear}")
             report.add_will("stop postgresql@17-main")
-            report.add_will(f"timeshift --restore {state['snapshot_id']}")
+            report.add_will(
+                f"timeshift --restore {_snapshot_disk_name(state['snapshot_id'])}"
+            )
             report.add_will("reboot")
             report.add_unverified("rsync restore")
             report.add_unverified("restore hooks")

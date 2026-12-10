@@ -26,6 +26,7 @@ from ark import (
     TIMESHIFT_SNAPSHOT_PREFIX,
     ArkError,
     _get_user,
+    _snapshot_disk_name,
     _snapshots_with_prefix,
     abort,
     android_lock,
@@ -180,7 +181,7 @@ def _snapshot_create() -> str:
 def _timeshift_delete(snapshot_id: str) -> None:
     try:
         result = subprocess.run(
-            ["timeshift", "--delete", "--snapshot", snapshot_id],
+            ["timeshift", "--delete", "--snapshot", _snapshot_disk_name(snapshot_id)],
             capture_output=True,
             text=True,
             check=False,
