@@ -57,6 +57,7 @@ RESOLV_CONF: str = "/etc/resolv.conf"
 TIMESHIFT_JSON: str = "/etc/timeshift/timeshift.json"
 RESTORE_HOOK: str = "/etc/timeshift/restore-hooks.d/99-ark-abort-log"
 TIMESHIFT_BIN: str = "timeshift"
+_TIMESHIFT_LOG_DIR: Path = Path("/var/log/timeshift")
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -78,9 +79,6 @@ _SCHEDULE_KEYS: tuple[str, ...] = (
     "schedule_hourly",
     "schedule_boot",
 )
-# Generous bound for timeshift --restore (a full-system rsync). A hung
-# restore must not block `ark abort` forever.
-_RESTORE_TIMEOUT = 3600
 
 
 class AbortError(ArkError):
@@ -286,24 +284,87 @@ def _describe_clear_target(path: str) -> str:
 # ── Restore ───────────────────────────────────────────────────────────────────
 
 
+def _restore_log_snapshot() -> dict[Path, tuple[int, int]]:
+    """``*_restore.log`` paths under _TIMESHIFT_LOG_DIR mapped to (mtime_ns, size).
+
+    Size rides along because mtime granularity can be coarse: an append
+    within the same tick still grows the file.
+    """
+    try:
+        candidates = list(_TIMESHIFT_LOG_DIR.glob("*_restore.log"))
+    except OSError:
+        return {}
+    snapshot: dict[Path, tuple[int, int]] = {}
+    for candidate in candidates:
+        try:
+            st = candidate.stat()
+            snapshot[candidate] = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            continue
+    return snapshot
+
+
+def _restore_failure_detail(prior: dict[Path, tuple[int, int]]) -> str:
+    """Tail of a restore log created/changed since the pre-launch snapshot.
+
+    Only logs new or changed since launch qualify — a previous run's tail
+    must never pass as this run's failure detail.
+    """
+    pointer = f"see {_TIMESHIFT_LOG_DIR}/ for the timeshift restore log"
+    current = _restore_log_snapshot()
+    fresh = {p: m for p, m in current.items() if prior.get(p) != m}
+    if not fresh:
+        return pointer
+    chosen = max(fresh.items(), key=lambda entry: entry[1])[0]
+    try:
+        lines = chosen.read_text(errors="replace").splitlines()
+    except OSError:
+        return pointer
+    return "\n".join(lines[-30:]).strip() or pointer
+
+
 def restore(snapshot_id: str) -> None:
-    """Non-interactive online restore. Never returns on success (timeshift
-    forces a reboot); any return is a failure path — no log after the call."""
-    result = _run(
-        [
-            TIMESHIFT_BIN,
-            "--restore",
-            "--snapshot",
-            _snapshot_disk_name(snapshot_id),
-            "--scripted",
-            "--yes",
-        ],
-        timeout=_RESTORE_TIMEOUT,
+    """Online restore on the human terminal. Never returns on success
+    (timeshift forces a reboot); any return is a failure path — no log
+    after the call. Stdio is inherited (no pipe): timeshift prompts on
+    stdin ("Press ENTER...") and a captured pipe would hang silently.
+    """
+    prior_logs = _restore_log_snapshot()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    print(
+        "Timeshift restore runs on this terminal — press ENTER to accept "
+        "defaults; do not interrupt once copying starts.",
+        file=sys.stderr,
     )
-    detail = result.stderr.strip() or result.stdout.strip() or "no output"
+    sys.stderr.flush()
+    env = os.environ.copy()
+    env["LC_ALL"] = "C"
+    argv = [
+        TIMESHIFT_BIN,
+        "--restore",
+        "--snapshot",
+        _snapshot_disk_name(snapshot_id),
+        "--scripted",
+        "--yes",
+    ]
+    try:
+        proc = subprocess.Popen(argv, env=env)
+    except OSError as e:
+        raise AbortError(f"cannot run {TIMESHIFT_BIN}: {e}") from e
+    try:
+        rc = proc.wait()
+    except KeyboardInterrupt:
+        # Reap before propagating; SIGINT also hit the child via the pgrp.
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        raise
+    detail = _restore_failure_detail(prior_logs)
     raise AbortError(
-        f"timeshift --restore returned without rebooting (rc={result.returncode}): "
-        f"{detail}"
+        f"timeshift --restore returned without rebooting (rc={rc}): {detail}"
     )
 
 
