@@ -14,6 +14,8 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
+import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -46,6 +48,22 @@ class Grant:
     path: str
     realpath: str
     missing: bool
+
+
+@dataclass(frozen=True)
+class DeployPlan:
+    """Pure projection of `deploy()` (no writes, no privilege gate).
+
+    `shims_to_write` maps shim name -> rendered body, grants in allowlist
+    order then `inet` last (the `deploy()` write order). `stale_shims`
+    are on-disk thin-shim names no grant backs, sorted. `missing_targets`
+    are realpaths of grants whose target binary no longer exists, in
+    allowlist order; like the prior `deploy()`, they are still rendered.
+    """
+
+    shims_to_write: dict[str, str]
+    stale_shims: tuple[str, ...]
+    missing_targets: tuple[str, ...]
 
 
 # ── Grant reading ─────────────────────────────────────────────────────────────
@@ -121,7 +139,51 @@ def render_thin(realpath: str) -> str:
     )
 
 
+def validate_shim(text: str) -> None:
+    """Pre-write check: `bash -n` on a temp copy of a rendered shim.
+
+    Raises CalledProcessError on syntax failure; the temp file is always
+    unlinked (never relies on stdin).
+    """
+    fd, tmp_name = tempfile.mkstemp(prefix="netmgr-shim-", suffix=".sh")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+        subprocess.run(
+            ["bash", "-n", str(tmp)], check=True, capture_output=True, text=True
+        )
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 # ── Deploy ────────────────────────────────────────────────────────────────────
+
+
+def plan_deploy() -> DeployPlan:
+    """Pure projection of `deploy()`: grants vs on-disk shims.
+
+    Reads grants and scans SHIM_DIR only — writes nothing, chmods
+    nothing, and does not call `require_unrestricted()`. Reports the
+    shims that would be written (grants in allowlist order, then inet),
+    the stale shims that would be removed, and missing target binaries.
+    """
+    grants = read_grants()
+    shims_to_write: dict[str, str] = {}
+    current: set[str] = set()
+    missing_targets: list[str] = []
+    for g in grants:
+        name = os.path.basename(g.realpath)
+        current.add(name)
+        shims_to_write[name] = render_thin(g.realpath)
+        if g.missing:
+            missing_targets.append(g.realpath)
+    shims_to_write[INET_NAME] = INET_SHIM
+    return DeployPlan(
+        shims_to_write=shims_to_write,
+        stale_shims=tuple(sorted(_stale_shim_names(current))),
+        missing_targets=tuple(missing_targets),
+    )
 
 
 def deploy() -> None:
@@ -134,14 +196,12 @@ def deploy() -> None:
     require_unrestricted()
     if os.geteuid() != 0:
         raise WrapperError("deploy requires root")
-    grants = read_grants()
-    current: set[str] = set()
-    for g in grants:
-        name = os.path.basename(g.realpath)
-        current.add(name)
-        _write_shim(name, render_thin(g.realpath))
-    _write_shim(INET_NAME, INET_SHIM)
-    _remove_stale_shims(current)
+    plan = plan_deploy()
+    for body in plan.shims_to_write.values():
+        validate_shim(body)
+    for name, body in plan.shims_to_write.items():
+        _write_shim(name, body)
+    _remove_stale_shims(set(plan.shims_to_write))
 
 
 def _write_shim(name: str, body: str) -> None:
@@ -151,16 +211,29 @@ def _write_shim(name: str, body: str) -> None:
     os.chown(path, 0, 0)
 
 
-def _remove_stale_shims(current: set[str]) -> None:
-    """Remove generated shims no longer backed by a thin grant."""
+def _stale_shim_names(current: set[str]) -> set[str]:
+    """Names of on-disk thin shims no longer backed by a thin grant."""
     shim_dir = Path(SHIM_DIR)
-    for entry in shim_dir.iterdir():
+    try:
+        entries = list(shim_dir.iterdir())
+    except OSError:
+        return set()
+    stale: set[str] = set()
+    for entry in entries:
         if not entry.is_file():
             continue
         if entry.name == INET_NAME or entry.name in current:
             continue
         if _is_our_thin_shim(entry):
-            entry.unlink()
+            stale.add(entry.name)
+    return stale
+
+
+def _remove_stale_shims(current: set[str]) -> None:
+    """Remove generated shims no longer backed by a thin grant."""
+    shim_dir = Path(SHIM_DIR)
+    for name in _stale_shim_names(current):
+        (shim_dir / name).unlink()
 
 
 def _is_our_thin_shim(path: Path) -> bool:

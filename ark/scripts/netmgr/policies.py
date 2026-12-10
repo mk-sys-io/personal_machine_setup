@@ -118,27 +118,48 @@ def deploy_if_needed() -> None:
         )
 
 
-def _deploy_templates() -> None:
+def render_templates(mode: str | None = None) -> dict[Path, str]:
+    """Return {live_policy_path: template_content} for existing templates.
+
+    Pure render: reads source templates, writes nothing, chmods nothing.
+    `mode` is accepted for dry-run interface parity; browser policies are
+    static (not mode-dependent), so it does not affect the output.
+    Missing source templates are skipped with a warning, preserving the
+    prior `_deploy_templates` behavior.
+    """
+    rendered: dict[Path, str] = {}
     for name, browser in BROWSERS.items():
         src = Path(str(browser["source_template"]))
-        dst = Path(str(browser["live_policy"]))
         if not src.is_file():
             opslog.warn("policy template not found for %s: %s; skipping", name, src)
             continue
+        rendered[Path(str(browser["live_policy"]))] = src.read_text()
+    return rendered
+
+
+def write_templates(rendered: dict[Path, str]) -> None:
+    """Write rendered templates atomically (0644), in render order."""
+    for dst, content in rendered.items():
         dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_suffix(".tmp")
-        tmp.write_text(src.read_text())
+        tmp.write_text(content)
         tmp.rename(dst)
         dst.chmod(0o644)
-        opslog.debug("deployed %s -> %s", src.name, dst)
+        opslog.debug("deployed %s -> %s", dst.name, dst)
 
 
-def _generate_bookmarks() -> None:
-    """Generate managed bookmarks from locked/base.txt + locked/session.txt.
+def _deploy_templates() -> None:
+    write_templates(render_templates())
 
-    Cross-mode dependency: bookmarks are generated from locked-mode files
-    in ALL modes (focused + locked). These files are the productive site
-    lists that define what the user CAN access.
+
+def render_chromium_bookmarks() -> dict[Path, str]:
+    """Return {bookmarks.json_path: content} for Chromium-family browsers.
+
+    Pure render: reads locked/base.txt + locked/session.txt, writes
+    nothing, chmods nothing. Content is exactly what the prior
+    `_write_chromium_bookmarks` wrote (`json.dumps(..., indent=4) + "\\n"`).
+    Browsers without `managed_bookmarks` are skipped; missing source
+    files contribute no bookmarks.
     """
     locked_dir = Path(ARK_DATA) / "domains" / "locked"
     bookmarks: list[dict[str, str]] = []
@@ -156,24 +177,34 @@ def _generate_bookmarks() -> None:
             name = domain.split(".")[0].capitalize()
             bookmarks.append({"name": name, "url": f"https://{domain}"})
 
+    rendered: dict[Path, str] = {}
     for _name, browser in BROWSERS.items():
         if not browser.get("managed_bookmarks"):
             continue
-        _write_chromium_bookmarks(str(browser["live_policy"]), bookmarks)
+        dest = Path(str(browser["live_policy"])).parent / "bookmarks.json"
+        rendered[dest] = json.dumps({"ManagedBookmarks": bookmarks}, indent=4) + "\n"
+    return rendered
 
 
-def _write_chromium_bookmarks(
-    policy_path: str, bookmarks: list[dict[str, str]]
-) -> None:
-    """Write ManagedBookmarks to a Chromium-family bookmarks.json."""
-    policy = {"ManagedBookmarks": bookmarks}
-    dest = Path(policy_path).parent / "bookmarks.json"
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix(".tmp")
-    tmp.write_text(json.dumps(policy, indent=4) + "\n")
-    tmp.rename(dest)
-    dest.chmod(0o644)
-    opslog.debug("bookmarks deployed to %s", dest)
+def write_chromium_bookmarks(rendered: dict[Path, str]) -> None:
+    """Write rendered Chromium bookmarks atomically (0644), in render order."""
+    for dest, content in rendered.items():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(".tmp")
+        tmp.write_text(content)
+        tmp.rename(dest)
+        dest.chmod(0o644)
+        opslog.debug("bookmarks deployed to %s", dest)
+
+
+def _generate_bookmarks() -> None:
+    """Generate managed bookmarks from locked/base.txt + locked/session.txt.
+
+    Cross-mode dependency: bookmarks are generated from locked-mode files
+    in ALL modes (focused + locked). These files are the productive site
+    lists that define what the user CAN access.
+    """
+    write_chromium_bookmarks(render_chromium_bookmarks())
 
 
 def _fix_permissions() -> None:
