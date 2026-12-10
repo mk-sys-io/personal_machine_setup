@@ -27,6 +27,7 @@ BASE_URL = "http://127.0.0.1:8080"
 AGENT_PKG = "com.hmdm.launcher"
 GATE_OWNER = "com.hmdm.launcher/.AdminReceiver"
 LASTUPDATE_MAX_AGE_MS = 3_600_000
+_ENSURE_CHANNEL_HINT = "run: python3 lib/67-mdm-provision.py --ensure-channel"
 
 
 class PreflightError(ArkError): ...
@@ -117,6 +118,9 @@ def _phone_serial(user: str) -> str:
 def _gate_line(result: GateResult) -> None:
     # The preflight pseudo-result is re-raised by run(), never a GATE line.
     if result.name == "preflight":
+        return
+    if result.name == "remaining":
+        print(f"GATE remaining SKIP — {result.detail}", file=sys.stderr)
         return
     print(
         f"GATE {result.name:<20} {result.status:<10} {result.detail}",
@@ -496,8 +500,8 @@ def report(
     ):
         if base_ok:
             run_gate(name, fn)
-        else:
-            emit(GateResult(name, "SKIP", f"blocked by {failed}"))
+    if not base_ok:
+        emit(GateResult("remaining", "SKIP", f"blocked by {failed}"))
 
     emit(
         GateResult(
@@ -649,22 +653,19 @@ def _fetch_payload(device_id: str) -> dict:
             raw = resp.read(1_048_576).decode("utf-8", "replace")
         if code != 200:
             raise PreflightError(
-                f"cannot read the sync payload (HTTP {code}) — "
-                "run: python3 lib/67-mdm-provision.py --ensure-channel"
+                f"cannot read the sync payload (HTTP {code}) — {_ENSURE_CHANNEL_HINT}"
             )
     except PreflightError:
         raise
     except Exception as e:
         raise PreflightError(
-            f"cannot read the sync payload ({e}) — "
-            "run: python3 lib/67-mdm-provision.py --ensure-channel"
+            f"cannot read the sync payload ({e}) — {_ENSURE_CHANNEL_HINT}"
         ) from None
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError as e:
         raise PreflightError(
-            f"cannot read the sync payload ({e}) — "
-            "run: python3 lib/67-mdm-provision.py --ensure-channel"
+            f"cannot read the sync payload ({e}) — {_ENSURE_CHANNEL_HINT}"
         ) from None
     if isinstance(parsed, dict) and parsed.get("status") == "ERROR":
         raise PreflightError(f"Headwind API error: {parsed.get('message')}")

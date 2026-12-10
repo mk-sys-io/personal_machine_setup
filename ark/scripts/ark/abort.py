@@ -101,8 +101,7 @@ def _run(
         )
     except subprocess.TimeoutExpired as e:
         raise AbortError(
-            f"{cmd[0]} timed out after {timeout}s — a hung call would block "
-            "the abort flow indefinitely; inspect the system manually"
+            f"{cmd[0]} timed out after {timeout}s — inspect the system manually"
         ) from e
     except OSError as e:
         raise AbortError(f"cannot run {cmd[0]}: {e}") from e

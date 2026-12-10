@@ -326,23 +326,16 @@ def cmd_status(args: argparse.Namespace) -> int:
         if end == "OK":
             state = "fail"
             value = "ARMED — gate survived a completed enable"
-            hint = (
-                "enable.json exists despite 'END enable: OK' — the final "
-                "state delete was lost (reboot durability). "
-                "'ark abort' would roll back a working lockdown."
-            )
-            gate_rows = [
-                "END enable: OK logged, but enable.json still present",
-                "run: sudo ark abort to clear (restores snapshot)",
-            ]
+            hint = "run: sudo ark abort to clear (restores snapshot)"
+            gate_rows = []
         elif end == "FAILED" or restricted:
             state = "warn"
             value = "ARMED — rollback protection live"
             hint = (
-                "a snapshot exists; 'ark abort' restores it. Gate "
-                "clears when the enable completes or on disable."
+                "'ark abort' restores the pinned snapshot; gate clears "
+                "on enable completion or disable"
             )
-            gate_rows = ["enable interrupted or mid-flight — abort to roll back"]
+            gate_rows = []
         else:
             state = "fail"
             value = "ARMED — unexpected in unrestricted mode"

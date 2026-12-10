@@ -45,6 +45,13 @@ class _DisableError(ArkError):
     """Fatal disable failure with a user-facing message."""
 
 
+_ROOT_PW_RECOVERY = "Recovery: sudo passwd root, then re-run: ark disable"
+_METADATA_HINT = (
+    "Run: ark abort to roll back, or inspect "
+    "{{ .Env.ARK_DATA_PATH }}/cask/metadata.json"
+)
+
+
 # Errors a shared check may raise and plan_disable records as FAIL instead
 # of propagating (mirrors enable's tuple: ArkError/OSError/SubprocessError/
 # ValueError/RuntimeError plus the guard, mode, cask, wrapper, and
@@ -99,13 +106,13 @@ def hash_recovery_password() -> str:
     except (subprocess.SubprocessError, OSError) as e:
         raise _DisableError(
             f"root password reset failed: openssl hash generation failed ({e})\n"
-            "  Recovery: sudo passwd root, then re-run: ark disable"
+            f"  {_ROOT_PW_RECOVERY}"
         ) from None
     hash_ = h.stdout.strip()
     if not hash_:
         raise _DisableError(
             "root password reset failed: openssl produced an empty hash\n"
-            "  Recovery: sudo passwd root, then re-run: ark disable"
+            f"  {_ROOT_PW_RECOVERY}"
         )
     return hash_
 
@@ -123,13 +130,13 @@ def _usermod_password_fallback(password_hash: str) -> None:
     except (subprocess.SubprocessError, OSError) as e:
         raise _DisableError(
             f"root password reset failed: usermod -p raised ({e})\n"
-            "  Recovery: sudo passwd root, then re-run: ark disable"
+            f"  {_ROOT_PW_RECOVERY}"
         ) from None
     if r.returncode != 0:
         raise _DisableError(
             f"root password reset failed: usermod -p failed "
             f"({r.stderr.strip() or '(no stderr)'})\n"
-            "  Recovery: sudo passwd root, then re-run: ark disable"
+            f"  {_ROOT_PW_RECOVERY}"
         )
 
 
@@ -171,7 +178,7 @@ def _reset_root_password() -> None:
         raise _DisableError(
             "root password reset did not verify in /etc/shadow (hash "
             "unchanged or locked)\n"
-            "  Recovery: sudo passwd root, then re-run: ark disable"
+            f"  {_ROOT_PW_RECOVERY}"
         )
     opslog.ok("root password reset — /etc/shadow hash changed")
 
@@ -225,18 +232,10 @@ def _tle_gate() -> None:
         )
     except subprocess.TimeoutExpired as e:
         raise _DisableError(
-            f"tle -d timed out after {TLE_TIMEOUT}s ({e}) — timelock state "
-            "unknown, refusing to disable\n"
-            "  Run: ark abort to roll back, or inspect "
-            "{{ .Env.ARK_DATA_PATH }}/cask/metadata.json"
+            f"tle -d timed out after {TLE_TIMEOUT}s ({e})\n  {_METADATA_HINT}"
         ) from None
     except OSError as e:
-        raise _DisableError(
-            f"tle -d could not run ({e}) — timelock state unknown, refusing "
-            "to disable\n"
-            "  Run: ark abort to roll back, or inspect "
-            "{{ .Env.ARK_DATA_PATH }}/cask/metadata.json"
-        ) from None
+        raise _DisableError(f"tle -d could not run ({e})\n  {_METADATA_HINT}") from None
     if r.returncode == 0:
         opslog.ok("system.cask decrypts — TLE timer elapsed")
         return
@@ -260,10 +259,7 @@ def _tle_gate() -> None:
 
     if unlock_ts is None:
         raise netmgr.guards.PrereqError(
-            "cannot determine timelock state — tle failed and neither drand "
-            "nor cask metadata can bound the timer\n"
-            "  Run: ark abort to roll back, or inspect "
-            "{{ .Env.ARK_DATA_PATH }}/cask/metadata.json"
+            f"cannot determine timelock state\n  {_METADATA_HINT}"
         )
 
     if unlock_ts > now:
@@ -727,16 +723,11 @@ def _run_disable(plan: DisablePlan) -> None:
     gate_snapshot_id: str | None = None
     if Path(STATE_FILE).is_file():
         opslog.warn(
-            "stale enable.json present — an interrupted enable left the abort "
-            "gate armed; it will be cleared on a successful disable"
+            "stale enable.json (abort gate armed) — cleared on successful disable"
         )
         gate_state = read_state(required=False)
         if gate_state is not None:
             gate_snapshot_id = gate_state["snapshot_id"]
-        if gate_snapshot_id is None:
-            opslog.warn(
-                "enable.json has no readable snapshot_id — tombstone will record null"
-            )
 
     close_gate("disable-ok", gate_snapshot_id)
     opslog.ok("enable.json cleared — abort gate disarmed")

@@ -150,7 +150,7 @@ def render(text: str) -> str:
     if re.search(r"plugdev|0660|uaccess", out):
         raise AndroidLockError(
             f"{PACKAGED} still carries plugdev/0660/uaccess after the "
-            "transform — the packaged rule layout changed; refusing to lock"
+            "transform (packaged rule layout changed)"
         )
     if (
         len(out.splitlines()) != lines_before

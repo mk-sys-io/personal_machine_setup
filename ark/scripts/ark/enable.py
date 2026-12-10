@@ -49,6 +49,9 @@ class _EnableError(ArkError):
     """Fatal enable failure with a user-facing message."""
 
 
+_ABORT_HINT = "Run: ark abort to roll back (gate still armed)"
+
+
 # Errors a shared check may raise and plan_enable records as FAIL instead
 # of propagating. Beyond ArkError/OSError/SubprocessError/ValueError this
 # includes the failures the guard wrappers actually raise in the live path
@@ -733,7 +736,7 @@ def cmd_enable(*, plan: bool = False) -> None:
         fail_session(
             "enable",
             str(e),
-            hint="Run: ark abort to roll back (gate still armed)",
+            hint=_ABORT_HINT,
         )
     except KeyboardInterrupt:
         opslog.end_session("enable", "CANCELLED")
@@ -781,30 +784,27 @@ def _run_enable(plan: EnablePlan) -> None:
     print("  State: unrestricted -> focused\n", file=sys.stderr)
     print("  This will:", file=sys.stderr)
     print("    - Quiesce PostgreSQL and create the rollback snapshot", file=sys.stderr)
-    print("    - Randomize the Headwind admin password", file=sys.stderr)
+    print("    - [irreversible] Randomize the Headwind admin password", file=sys.stderr)
     print(
-        "    - Randomize the root password and cask both credentials with TLE",
+        "    - [irreversible] Randomize the root password and cask both "
+        "credentials with TLE",
         file=sys.stderr,
     )
     print("    - Configure dnsmasq allowlist (focused)", file=sys.stderr)
     print("    - Apply nftables firewall rules (focused)", file=sys.stderr)
-    print(
-        f"    - Blocklist: {counts['custom']} custom, "
-        f"{counts['upstream']} upstream ({counts['sources']} sources), "
-        f"{counts['exemptions']} exemptions",
-        file=sys.stderr,
-    )
     print("    - Deploy browser policies (Chrome)", file=sys.stderr)
     print("    - Deploy bookmarks", file=sys.stderr)
     print("    - Lock host-side ADB access", file=sys.stderr)
-    print("    - Wipe clipboard, shell history, and browser data", file=sys.stderr)
+    print(
+        "    - [irreversible] Wipe clipboard, shell history, and browser data",
+        file=sys.stderr,
+    )
     print("    - Write focused mode", file=sys.stderr)
-    print(f"    - Remove sudo access for {user}", file=sys.stderr)
-    print("    - Reboot\n", file=sys.stderr)
+    print(f"    - [irreversible] Remove sudo access for {user}", file=sys.stderr)
+    print("    - [irreversible] Reboot\n", file=sys.stderr)
     opslog.warn(
-        "After enabling, blocklist sources cannot be modified "
-        "until the timelock expires (netmgr sources/blocklist edits "
-        "are unrestricted-only)"
+        "After enabling, blocklist sources are frozen until timelock "
+        "expiry — netmgr edits are unrestricted-only"
     )
     if not confirm("  Proceed? [y/N] "):
         opslog.end_session("enable", "CANCELLED")
@@ -813,17 +813,17 @@ def _run_enable(plan: EnablePlan) -> None:
     # ── Phase 3 — Final confirmation (point of no return) ─────────────────────
     opslog.set_step("Final confirmation")
     duration = lib.prompt_duration()
+    print("\n============================================", file=sys.stderr)
+    print(
+        "  Root password will be randomized and encrypted with TLE.",
+        file=sys.stderr,
+    )
+    print(f"  Encryption time: {duration}", file=sys.stderr)
+    print("  1) Proceed", file=sys.stderr)
+    print("  2) Change encryption time", file=sys.stderr)
+    print("  3) Abort", file=sys.stderr)
+    print("  Enter = 3) Abort", file=sys.stderr)
     while True:
-        print("\n============================================", file=sys.stderr)
-        print(
-            "  Root password will be randomized and encrypted with TLE.",
-            file=sys.stderr,
-        )
-        print(f"  Encryption time: {duration}", file=sys.stderr)
-        print("  1) Proceed", file=sys.stderr)
-        print("  2) Change encryption time", file=sys.stderr)
-        print("  3) Abort", file=sys.stderr)
-        print("  Enter = 3) Abort", file=sys.stderr)
         print("  Choice: ", end="", file=sys.stderr)
         try:
             choice = input().strip()
@@ -902,9 +902,7 @@ def _run_enable(plan: EnablePlan) -> None:
         subprocess.SubprocessError,
         immutable_lib.ImmutableError,
     ) as e:
-        raise _EnableError(
-            f"cask failed ({e})\n  Run: ark abort to roll back (gate still armed)"
-        ) from None
+        raise _EnableError(f"cask failed ({e})\n  {_ABORT_HINT}") from None
 
     # ── Phase 6 — Network lockdown ────────────────────────────────────────────
     opslog.set_step("Network lockdown")
@@ -920,8 +918,7 @@ def _run_enable(plan: EnablePlan) -> None:
         netmgr.wrappers.WrapperError,
     ) as e:
         raise _EnableError(
-            f"network configuration failed ({e})\n"
-            "  Run: ark abort to roll back (gate still armed)"
+            f"network configuration failed ({e})\n  {_ABORT_HINT}"
         ) from None
 
     opslog.set_step("Browser policies")
@@ -929,8 +926,7 @@ def _run_enable(plan: EnablePlan) -> None:
         netmgr.policies.deploy()
     except (RuntimeError, OSError, subprocess.SubprocessError) as e:
         raise _EnableError(
-            f"browser policy deployment failed ({e})\n"
-            "  Run: ark abort to roll back (gate still armed)"
+            f"browser policy deployment failed ({e})\n  {_ABORT_HINT}"
         ) from None
 
     # ── Phase 7 — ADB host lock + user trace cleanup ──────────────────────────
@@ -938,9 +934,7 @@ def _run_enable(plan: EnablePlan) -> None:
     try:
         android_lock.lock(user)
     except android_lock.AndroidLockError as e:
-        raise _EnableError(
-            f"{e}\n  Run: ark abort to roll back (gate still armed)"
-        ) from None
+        raise _EnableError(f"{e}\n  {_ABORT_HINT}") from None
     opslog.ok("ADB host lock verified")
 
     opslog.set_step("User trace cleanup")
@@ -950,14 +944,10 @@ def _run_enable(plan: EnablePlan) -> None:
     try:
         mode.write("focused")
     except (OSError, ValueError, immutable_lib.ImmutableError) as e:
-        raise _EnableError(
-            f"failed to write mode: {e}\n"
-            "  Run: ark abort to roll back (gate still armed)"
-        ) from None
+        raise _EnableError(f"failed to write mode: {e}\n  {_ABORT_HINT}") from None
     if mode.read() != "focused":
         raise _EnableError(
-            f"failed to verify mode write — check {ARK_DATA_DIR}/mode\n"
-            "  Run: ark abort to roll back (gate still armed)"
+            f"failed to verify mode write — check {ARK_DATA_DIR}/mode\n  {_ABORT_HINT}"
         )
     opslog.ok("mode = focused")
 
@@ -968,14 +958,10 @@ def _run_enable(plan: EnablePlan) -> None:
         removed = deluser_sudo()
     except OSError as e:
         raise _EnableError(
-            f"failed to remove user from sudo group: {e}\n"
-            "  Run: ark abort to roll back (gate still armed)"
+            f"failed to remove user from sudo group: {e}\n  {_ABORT_HINT}"
         ) from None
     if not removed:
-        raise _EnableError(
-            "failed to remove user from sudo group\n"
-            "  Run: ark abort to roll back (gate still armed)"
-        )
+        raise _EnableError(f"failed to remove user from sudo group\n  {_ABORT_HINT}")
     opslog.ok("user removed from sudo group")
 
     close_gate("enable-ok", snapshot_id)

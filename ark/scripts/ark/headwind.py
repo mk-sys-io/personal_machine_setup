@@ -238,8 +238,7 @@ def verify_admin_password(password: str) -> None:
     """Raise unless `password` hashes to the stored `users.password`."""
     if not is_admin_password(password):
         raise HeadwindError(
-            "admin password verification failed — users.password does not "
-            "match the expected hash"
+            "admin password verification failed (users.password mismatch)"
         )
 
 

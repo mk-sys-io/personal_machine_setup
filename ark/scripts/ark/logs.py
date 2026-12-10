@@ -36,4 +36,4 @@ def cmd_logs(args: argparse.Namespace) -> None:
     try:
         sys.stdout.write(path.read_text())
     except OSError as e:
-        sys.exit(f"Error: cannot read {path}: {e}")
+        sys.exit(f"error: cannot read {path}: {e}")

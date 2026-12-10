@@ -371,9 +371,7 @@ def reboot_with_countdown(delay: int = 10, *, force: bool = False) -> None:
     half-applied state that is worse than rebooting.
     """
     print(file=sys.stderr)
-    print("============================================", file=sys.stderr)
-    print(f"  Rebooting in {delay} seconds...", file=sys.stderr)
-    print("============================================", file=sys.stderr)
+    print(f"Rebooting in {delay} seconds — not cancellable.", file=sys.stderr)
     for remaining in range(delay, 0, -1):
         print(f"  {remaining}...", end="\r", flush=True, file=sys.stderr)
         time.sleep(1)
