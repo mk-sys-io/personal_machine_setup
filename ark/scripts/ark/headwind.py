@@ -126,6 +126,22 @@ def psql_rows(sql: str = "", stdin: str | None = None) -> list[str]:
     return [line for line in _psql(sql, stdin=stdin).splitlines() if line.strip()]
 
 
+def admin_schema_findings() -> list[str]:
+    """Missing `users` columns the credential write needs, in write order.
+
+    Read-only: queries `information_schema.columns` for the `users` table
+    and returns the column names among `password`/`authToken` (the exact
+    names `set_admin_password` writes) that are absent. Empty = schema ready.
+    """
+    present = set(
+        psql_rows(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_name='users'"
+        )
+    )
+    return [column for column in ("password", "authToken") if column not in present]
+
+
 def _stored_hash() -> str:
     stored = _psql(f"SELECT password FROM users WHERE login='{ADMIN_LOGIN}'")
     if not stored:

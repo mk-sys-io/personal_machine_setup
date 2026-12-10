@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -50,8 +51,9 @@ class _EnableError(ArkError):
 
 # Errors a shared check may raise and plan_enable records as FAIL instead
 # of propagating. Beyond ArkError/OSError/SubprocessError/ValueError this
-# includes the failures the guards/mode checks actually raise, which are
-# not ArkError subclasses.
+# includes the failures the guards/mode and artifact/credential checks
+# actually raise (cask, wrapper, immutable), which are not ArkError
+# subclasses.
 _PLAN_CHECK_ERRORS: tuple[type[Exception], ...] = (
     ArkError,
     OSError,
@@ -60,6 +62,9 @@ _PLAN_CHECK_ERRORS: tuple[type[Exception], ...] = (
     netmgr.guards.NetworkError,
     netmgr.guards.PrereqError,
     mode.ModeError,
+    CaskError,
+    netmgr.wrappers.WrapperError,
+    immutable_lib.ImmutableError,
 )
 
 
@@ -434,6 +439,206 @@ def plan_enable(user: str, duration: str | None = None) -> EnablePlan:
             "sudo-membership",
             member,
             f"{user} in sudo group" if member else f"{user} not in sudo group",
+        )
+
+    # Artifact/credential checks: validate the exact focused artifacts
+    # enable would deploy, before the WILL block. Read-only validators
+    # only — no mutating helper runs here, and a failure is recorded and
+    # the remaining checks still run.
+
+    try:
+        netmgr.firewall.validate_mode("focused")
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("nftables-focused", False, str(e))
+    else:
+        report.add_check("nftables-focused", True)
+
+    try:
+        netmgr.dns.validate_config("focused")
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("dnsmasq-focused", False, str(e))
+    else:
+        report.add_check("dnsmasq-focused", True)
+
+    # Policies are deployed later in enable, so only the rendered sources
+    # are parsed here; policies.verify() on the pre-state is not called.
+    try:
+        rendered_policies = netmgr.policies.render_templates()
+        for policy_path, content in rendered_policies.items():
+            try:
+                json.loads(content)
+            except ValueError as e:
+                raise ValueError(f"{policy_path}: {e}") from e
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("policy-templates", False, str(e))
+    else:
+        report.add_check("policy-templates", True, f"{len(rendered_policies)} rendered")
+
+    try:
+        rendered_bookmarks = netmgr.policies.render_chromium_bookmarks()
+        for bookmarks_path, content in rendered_bookmarks.items():
+            try:
+                json.loads(content)
+            except ValueError as e:
+                raise ValueError(f"{bookmarks_path}: {e}") from e
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("chromium-bookmarks", False, str(e))
+    else:
+        report.add_check(
+            "chromium-bookmarks", True, f"{len(rendered_bookmarks)} rendered"
+        )
+
+    try:
+        deploy_plan = netmgr.wrappers.plan_deploy()
+        for body in deploy_plan.shims_to_write.values():
+            netmgr.wrappers.validate_shim(body)
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("wrapper-shims", False, str(e))
+    else:
+        detail = f"{len(deploy_plan.shims_to_write)} shims valid"
+        if deploy_plan.stale_shims:
+            detail += f"; stale: {', '.join(deploy_plan.stale_shims)}"
+        report.add_check("wrapper-shims", True, detail)
+        # Missing targets are still rendered and written on deploy, so
+        # they are reported SKIP, never FAIL.
+        if deploy_plan.missing_targets:
+            report.stages.append(
+                Stage(
+                    name="wrapper-missing-targets",
+                    action="",
+                    fidelity="F1",
+                    status="SKIP",
+                    detail=(
+                        "missing targets (still written on deploy): "
+                        + ", ".join(deploy_plan.missing_targets)
+                    ),
+                )
+            )
+
+    android_rendered: str | None = None
+    try:
+        android_rendered = android_lock.render(android_lock._packaged_text())
+        android_lock.validate_rules(android_rendered)
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("android-udev-rules", False, str(e))
+    else:
+        report.add_check("android-udev-rules", True)
+
+    try:
+        android_state = android_lock.state()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("android-lock-state", False, str(e))
+    else:
+        if android_state == "unknown":
+            report.add_check(
+                "android-lock-state",
+                False,
+                "unknown (foreign or partial mask)",
+            )
+        else:
+            report.add_check("android-lock-state", True, android_state)
+
+    # Pre-state either way: not-yet-applied (or stale) files are what
+    # enable's lock step writes; a foreign mask already FAILs above.
+    try:
+        applied = (
+            android_lock._files_applied(android_rendered)
+            if android_rendered is not None
+            else None
+        )
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("android-lock-files", False, str(e))
+    else:
+        if applied is None:
+            report.add_check(
+                "android-lock-files",
+                False,
+                "not checked: android-udev-rules render failed",
+            )
+        else:
+            report.add_check(
+                "android-lock-files",
+                True,
+                "already applied"
+                if applied
+                else "not yet applied (will apply on enable)",
+            )
+
+    try:
+        traces = lib.trace_inventory()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("user-trace-inventory", False, str(e))
+    else:
+        trace_detail = f"{len(traces)} paths"
+        if traces:
+            trace_detail += ": " + ", ".join(str(path) for path in traces)
+        report.add_check("user-trace-inventory", True, trace_detail)
+
+    try:
+        schema_findings = headwind.admin_schema_findings()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("headwind-schema", False, str(e))
+    else:
+        report.add_check(
+            "headwind-schema",
+            not schema_findings,
+            "password, authToken present"
+            if not schema_findings
+            else f"missing users columns: {', '.join(schema_findings)}",
+        )
+
+    cask_path = os.path.join(lib.CASK_DIR, "system.cask")
+    if not Path(cask_path).is_file():
+        report.stages.append(
+            Stage(
+                name="cask-file",
+                action="",
+                fidelity="F1",
+                status="SKIP",
+                detail="cask will be created on apply",
+            )
+        )
+    else:
+        try:
+            lib.gate_cred_file(cask_path)
+        except _PLAN_CHECK_ERRORS as e:
+            report.add_check("cask-file", False, str(e))
+        else:
+            report.add_check("cask-file", True, cask_path)
+
+    try:
+        immutable_lib.check_available()
+        mode_flag = immutable_lib.flag_status(mode.MODE_FILE)
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("immutable-mode-file", False, str(e))
+    else:
+        report.add_check(
+            "immutable-mode-file",
+            mode_flag in ("immutable", "clear"),
+            f"{mode.MODE_FILE}: {mode_flag}",
+        )
+
+    try:
+        state_dir = Path(ARK_DATA_DIR) / "state"
+        writable = state_dir.is_dir() and os.access(state_dir, os.W_OK)
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("state-dir", False, str(e))
+    else:
+        report.add_check(
+            "state-dir",
+            writable,
+            str(state_dir) if writable else f"{state_dir} missing or not writable",
+        )
+
+    try:
+        deluser_path = shutil.which("deluser")
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("deluser-available", False, str(e))
+    else:
+        report.add_check(
+            "deluser-available",
+            deluser_path is not None,
+            deluser_path or "deluser not found on PATH",
         )
 
     # Planned mutations in _run_enable order. The PostgreSQL stop/start

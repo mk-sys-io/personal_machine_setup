@@ -44,6 +44,11 @@ def validate_source(src: Path) -> None:
     run(["nft", "-c", "-f", str(src)], check=True)
 
 
+def validate_mode(mode: str) -> None:
+    """Pre-deploy check: `nft -c -f` on the template source for a mode."""
+    validate_source(_template_source(mode))
+
+
 def _deploy_template(mode: str) -> None:
     src = _template_source(mode)
     dest = Path(NFTABLES_CONF)
