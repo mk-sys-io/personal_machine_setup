@@ -130,16 +130,21 @@ def admin_schema_findings() -> list[str]:
     """Missing `users` columns the credential write needs, in write order.
 
     Read-only: queries `information_schema.columns` for the `users` table
-    and returns the column names among `password`/`authToken` (the exact
-    names `set_admin_password` writes) that are absent. Empty = schema ready.
+    and returns the column names among `password`/`authToken` (the names
+    `set_admin_password` writes) that are absent. Empty = schema ready.
+    The comparison is case-insensitive: Postgres stores unquoted
+    identifiers lowercase, so Headwind's column is `authtoken`.
     """
-    present = set(
-        psql_rows(
+    present = {
+        name.lower()
+        for name in psql_rows(
             "SELECT column_name FROM information_schema.columns "
             "WHERE table_name='users'"
         )
-    )
-    return [column for column in ("password", "authToken") if column not in present]
+    }
+    return [
+        column for column in ("password", "authToken") if column.lower() not in present
+    ]
 
 
 def _stored_hash() -> str:
