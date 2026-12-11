@@ -274,9 +274,22 @@ def _install_mask() -> None:
         raise AndroidLockError(f"cannot mask {MASK}: {e}") from None
 
 
-def _reload_udev() -> None:
+def _reload_udev(syspaths: list[str]) -> None:
+    """Reload rules, then replay `add` for each given device syspath.
+
+    The packaged android rules (and ark's copy of them) skip `change`
+    events outright (`ACTION!="add", ACTION!="bind", GOTO=...`), so the
+    usual `trigger --action=change` never re-applies permissions to an
+    already-connected phone. Replaying `add` — the coldplug event — for
+    just the android device syspaths makes udev re-run the installed
+    rules without a physical replug; whichever file set is in place
+    (ark's 52 on lock, the packaged rule on unlock) then applies.
+    An empty list (no phone attached) reloads only: the rules still
+    govern the phone's next real plug-in.
+    """
     _run(["udevadm", "control", "--reload-rules"])
-    _run(["udevadm", "trigger", "--subsystem-match=usb", "--action=change"])
+    for syspath in syspaths:
+        _run(["udevadm", "trigger", "--action=add", syspath])
 
 
 # ── Channel + adb ─────────────────────────────────────────────────────────────
@@ -331,20 +344,21 @@ def _adb_rows(user: str) -> list[tuple[str, str]]:
 # ── Device nodes ──────────────────────────────────────────────────────────────
 
 
-def _android_nodes() -> list[str]:
-    """Device nodes exposing the adb interface (ff/42/01).
+def _android_devices() -> list[tuple[str, str]]:
+    """(device node, syspath) pairs exposing the adb interface (ff/42/01).
 
     Interface class, not vendor id: the packaged vendor list also covers
     non-phone hardware, so a vendor match would inspect the wrong node.
     Empty when no phone is in debug mode — callers treat that as
-    "not attached", never as a failure.
+    "not attached", never as a failure. The syspath is the device's
+    `/sys/bus/usb/devices/<port>` entry, for targeted udev re-triggers.
     """
     base = Path("/sys/bus/usb/devices")
     try:
         entries = os.listdir(base)
     except OSError:
         return []
-    nodes: set[str] = set()
+    devices: dict[str, str] = {}
     for entry in entries:
         if ":" not in entry:  # interfaces are named `<device>:<cfg>.<if>`
             continue
@@ -367,8 +381,13 @@ def _android_nodes() -> list[str]:
             continue
         node = f"/dev/bus/usb/{bus:03d}/{num:03d}"
         if os.path.exists(node):
-            nodes.add(node)
-    return sorted(nodes)
+            devices.setdefault(node, str(dev))
+    return sorted(devices.items())
+
+
+def _android_nodes() -> list[str]:
+    """Device nodes exposing the adb interface (see `_android_devices`)."""
+    return [node for node, _syspath in _android_devices()]
 
 
 def _named_acl(node: str) -> list[str]:
@@ -398,10 +417,11 @@ def _wait_nodes_restored(nodes: list[str]) -> tuple[bool, str]:
 def _wait_locked(user: str) -> tuple[bool, str]:
     """Wait for udev to apply the root-only rule, then prove adb is blind.
 
-    `udevadm trigger --action=change` only queues the change, so an
-    instant verify can race it: a fresh adb server started by the probe
-    still opens the not-yet-changed node and lists the phone. Poll the
-    node itself first (mode 600 root, no named ACL); only once it is
+    `udevadm trigger` only queues the replayed event, so an
+    instant verify can race its processing: a fresh adb server
+    started by the probe still opens the not-yet-changed node and
+    lists the phone. Poll the node itself first (mode 600 root,
+    no named ACL); only once it is
     root-only must adb see no device, re-killing a surviving old server
     (which keeps its USB fd) and retrying. Fail closed on timeout with
     the last detail, in verify_locked()'s message shapes.
@@ -456,7 +476,7 @@ def lock(user: str) -> bool:
     if changed:
         _write_ours(wanted)
         _install_mask()
-        _reload_udev()
+        _reload_udev([syspath for _node, syspath in _android_devices()])
     _kill_adb(user)
     ok, detail = _wait_locked(user)
     if not ok:
@@ -483,7 +503,7 @@ def unlock(user: str) -> bool:
     if os.path.lexists(OURS):
         changed |= _unlink(OURS)
     if changed:
-        _reload_udev()
+        _reload_udev([syspath for _node, syspath in _android_devices()])
     # A server started while the node was root-only cannot see the device;
     # drop it so the channel's `adb reverse` starts a server that can.
     _kill_adb(user)
