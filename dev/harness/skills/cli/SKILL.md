@@ -1,6 +1,6 @@
 ---
 name: cli
-description: Load before creating, changing, or auditing a command-line tool's interface — Python or bash — including subcommands, flags, prompts, help text, exit codes, output streams. Not for modules driven by install.py, internal changes that leave the interface untouched, one-time/throwaway/scratch scripts whose interface need not survive one run, scratch diagnostics, or ad-hoc commands not reused and not consumed by another program.
+description: Load before creating, changing, or auditing a command-line tool's interface — Python or bash — including subcommands, flags, prompts, help text, exit codes, output streams, color, spacing. Not for modules driven by an installer/harness, internal changes that leave the interface untouched, one-time/throwaway/scratch scripts whose interface need not survive one run, scratch diagnostics, or ad-hoc commands not reused and not consumed by another program.
 ---
 
 # cli
@@ -12,14 +12,14 @@ description: Load before creating, changing, or auditing a command-line tool's i
 - Defaults cover the common path; no required flag for it.
 - Mutating verbs are explicit (`apply`, `destroy`); default is read-only, or `--dry-run` that runs the real path. A mutator takes one exclusive `flock` on shared state before its first read-modify-write, after any self-elevation, and holds it until exit; a concurrent run exits 1 naming the holder. Read-only subcommands never lock.
 - Delegating to a prompting child: prefer its documented non-interactive mode; otherwise at a TTY inherit stdio — never capture/pipe — with no timeout by default. A timeout kills the child, so any bound is per-operation policy.
-- Start from `references/cli.py` (stdlib argparse) or `references/cli.sh`; do not hand-roll a parser. Lint: `python-lint` / `shellcheck`.
+- Terminal presentation reinforces words, never replaces them: color only the status token (green/yellow/red, basic ANSI on the user palette — no fixed hex, no dim essential text), bold headings; off per emitting stream when piped, `NO_COLOR` non-empty, `TERM=dumb`, `--plain`, or `--json`, and never in file logs; 1 blank line between blocks, none between rows, 2-space indent, wrap at terminal width (80 fallback).
+- Start from `references/cli.py` (stdlib argparse) or `references/cli.sh`; do not hand-roll a parser. Lint: the repo’s Python lint tooling / `shellcheck`.
 - Click/Typer only where the codebase already uses it or the tool is packaged with the dependency declared; never in installers, bootstrap, or recovery paths.
 
 ## Audience
 
-- One question sets the tier — does anything you don't control run it? `internal` (default; run by hand, by you) → `shared` (cron, systemd, a script or another person consumes it) → `published` (someone else installs it, or its output is a contract).
-- Promote when the first consumer appears.
-- Modules driven by `install.py` are not CLIs: their 0/1/2/3 contract is `lib/README.md`'s.
+- One question sets the tier — does anything you don't control run it? `internal` (default; run by hand, by you) → `shared` (cron, systemd, a script or another person consumes it) → `published` (someone else installs it, or its output is a contract). Promote at the first uncontrolled consumer.
+- Modules driven by an installer/harness are not CLIs: their exit-code contract is the harness’s own — follow its documentation.
 
 ## Audit
 

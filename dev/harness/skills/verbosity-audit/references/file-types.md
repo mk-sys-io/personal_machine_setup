@@ -2,13 +2,13 @@
 
 ## Always-loaded agent files
 
-`AGENTS.md`, `CLAUDE.md`: target ~150-200 lines / ~2-2.5k tokens; ceiling ~300. Cut generic advice, code style, directory listings, exploration guidance, duplicated docs. Keep non-obvious invariants, exact commands, hard rules with alternatives.
+`AGENTS.md`, `CLAUDE.md`: house targets ~150-200 lines / ~2-2.5k tokens; ceiling ~300. Cut generic advice, code style, directory listings, exploration guidance, duplicated docs. Keep non-obvious invariants, exact commands, hard rules with alternatives.
 
 ## Skill files
 
 - Description: shortest precise trigger; narrow scope.
 - Body: minimal router; move depth to references.
-- References: cite, don't restate; >100 lines needs TOC.
+- References: cite, don't restate; house rule: >100 lines needs a TOC.
 - Satisfy `skill-authoring` limits before this skill's style rules.
 
 ## Prompts

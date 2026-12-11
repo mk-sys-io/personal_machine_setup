@@ -5,6 +5,8 @@ description: Load before editing or reviewing .py, .pyi, or .ipynb files, and wh
 
 # Python lint / format / typecheck ladder
 
+House ladder — if the repo standardizes on other Python tooling, follow the repo’s instead.
+
 Mutating (apply fixes):
 
 1. `ruff check --fix <paths>`
@@ -21,17 +23,17 @@ On demand (repo-wide dead code): `uvx --quiet vulture --min-confidence 100 .` (e
 ## How to read diagnostics
 
 - ruff: errors block; `--fix` applies safe fixes only; unsafe fixes need `--fix --unsafe-fixes` + review.
-- basedpyright: errors block; warnings advisory (fix or note the trade-off). Repo uses `standard` mode (`pyrightconfig.json`); with no config it falls back to `recommended` — run from the repo root so the repo config applies.
+- basedpyright: errors block; warnings advisory (fix or note the trade-off). If a `pyrightconfig.json` exists, check its mode (e.g. `standard`; this repo uses `standard`) — with no config it falls back to `recommended`; run from the config’s directory so it applies.
 - Import sorting comes from the `I` rules in step 1.
 
 ## Gotchas
 
-- Commit hook now runs `ruff check --fix` + `ruff format` on staged `.py`/`.pyi`/`.ipynb` and `basedpyright` when a project config exists (`dev/git/pre-commit`); editor save still does not, so this skill remains the manual/agent gate.
-- Ruff config is machine-wide (`dev/ruff/pyproject.toml` → `~/.config/ruff/pyproject.toml`); a repo-local config overrides it.
+- If the repo has a commit hook, check what it runs on staged files and when (config/deps conditions may make it skip); editor-on-save behaviour varies likewise — do not assume either runs this ladder, so this skill remains the manual/agent gate.
+- On this machine, Ruff config is machine-wide (`~/.config/ruff/pyproject.toml`, deployed from this repo’s `dev/ruff/`); a repo-local config overrides it. Elsewhere, follow the repo’s config if present.
 
 ## Non-negotiables
 
 - No `Any`/`cast` laundering; no bare `# type: ignore`; no broad `# ruff: noqa` without a code + reason.
-- Never edit ruff/pyright config or lower thresholds to pass.
+- House rule: never edit ruff/pyright config or lower thresholds to pass.
 - Never delete or skip tests.
 - If a fix changes runtime behaviour, stop and explain.

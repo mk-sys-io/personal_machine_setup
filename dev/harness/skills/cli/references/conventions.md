@@ -24,8 +24,8 @@ outside the tool's tier is not a finding.
 | data vs messaging | I S P | data stdout only; logs, progress, prompts, errors stderr |
 | `--json` | S P | present when a program consumes output, one document on stdout. `I`: only if consumed |
 | JSON errors | S P | JSON on stderr plus nonzero exit |
-| colour | S P | off when piped; honors `NO_COLOR`, `TERM=dumb`. `I`: only if it emits colour |
-| piped stdout, closed reader (run) | S P | no ANSI, no spinner, no truncation surprises; no traceback when the reader closes (`tool list \| head -1`) |
+| colour | I S P (if it emits colour) | per emitting stream: off when piped, `NO_COLOR` present non-empty, `TERM=dumb`, `--plain`, `--json`; never in file logs; words/glyphs carry meaning, colour only reinforces the status token (green/yellow/red) and bold headings; basic ANSI on user palette, no fixed hex, no dim essential text; piped stdout (run): no ANSI, spinner, or truncation surprises, no traceback on closed reader (`tool list \| head -1`) |
+| spacing / blocks | I S P | 1 blank line between blocks, none between rows or after a heading; detail indented 2 spaces; align columns with spaces, no tabs; wrap at terminal width (80 fallback); never truncate ids, paths, or commands; file logs plain and structured (timestamp/level), terminal is the curated view |
 | prompt text / accepted answers | I S P | `[y/N]`, Enter aborts, `y` and `yes`; a value prompt shows its default (`Name [alice]:`) and Enter takes it, no prose in the prompt; the prompt default equals the `--help` default |
 | stdin not a TTY (run) | I S P | no prompt; exit 2 with the re-run line; EOF handled |
 | delegated child that may prompt | I S P | documented non-interactive mode, or TTY-inherited stdio while wrapper waits/reaps; PTY relay only via maintained tool when capture/logging required; auto-answer (`expect`) last resort with per-prompt timeout and fail/handoff on surprise; never inherited prompts contaminating `--json`; no TTY timeout unless per-operation policy |
@@ -35,7 +35,7 @@ outside the tool's tier is not a finding.
 | stack traces | S P | only behind `--debug` |
 | mutating verb; destructive confirmation; `--dry-run` | I S P | explicit verb; the confirmation names the target and what is lost; confirm or `--yes`, refuse without TTY; real code path, zero writes |
 | rerun / concurrent run | I S P | sequential second run is a no-op, not an error; a concurrent run of a mutator exits 1 naming the holder; read-only subcommands never block |
-| secrets | I S P | never in argv; never prompted with a default, never echoed; see `docs/secrets.md` |
+| secrets | I S P | never in argv; never prompted with a default, never echoed; see the repo’s secrets policy, if one exists |
 | state paths | I S P | `$XDG_STATE_HOME` honoured when set |
 | completion, man page, feedback URL, license | P | present |
 | telemetry | P | consent required |

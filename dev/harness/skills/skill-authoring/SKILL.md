@@ -19,11 +19,12 @@ A skill is judgment loaded on trigger. It is not a tutorial and not a reference 
 - Description: imperative trigger sentence — "Load before X, and whenever Y." Name every in-scope use case; add a scope exclusion only where the trigger vocabulary would otherwise catch adjacent work. It is the only thing advertised, so it is the only thing that makes the skill fire.
 - Body: rules and constraints. A command ladder of three steps is fine; flag lists, tutorials and option menus are not.
 - Never restate a number, table or invariant that has one source of truth (a manifest, `--help`, another file). Cite it; it will drift.
+- Scope facts to where they are true: user/global skills carry cross-repo judgment only — local paths, contracts, and tool names genericized or conditioned (“in this repo: …”); repo specifics live in repo-scoped skills or repo docs.
 - Irreversible or expensive facts belong in the body under `## Gotchas`, never only in a reference. This overrides the rule above when the fact also lives elsewhere.
 
 ## Split
 
-- Body ≤ 40 lines. Format rules, limits, the self-check and links live in `references/format.md`, linked from the body, one level deep.
+- House rule: body ≤ 40 lines. Format rules, limits, the self-check and links live in `references/format.md`, linked from the body, one level deep.
 - Over-limit triage: trim → reference (reversible detail only) → split by trigger → ask. Never delete a fragile line to fit; never exceed silently; never pad to the cap.
 - Reference files over 100 lines get a table of contents.
 

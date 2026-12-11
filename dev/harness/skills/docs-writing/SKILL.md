@@ -1,6 +1,6 @@
 ---
 name: docs-writing
-description: Load before creating, editing, or reviewing README files, anything under docs/ (including ADRs and backlog notes), or plan files, and whenever evaluating existing documentation for accuracy, structure, or tone.
+description: Load before creating, editing, or reviewing README files, documentation files (including ADRs and backlog notes), or plan files, and whenever evaluating existing documentation for accuracy, structure, or tone.
 ---
 
 # docs-writing
@@ -20,5 +20,5 @@ description: Load before creating, editing, or reviewing README files, anything 
 
 ## Markdown
 
-- Markdown is checked by the global pre-commit hook on commit: structural issues (headings, fences, lists, tables, links) block; cosmetic issues warn. Fix reported errors; do not "fix" disabled rules (no line wrapping, no added headings, no table padding).
-- Pre-commit check without committing: `npx --yes markdownlint-cli2@0.24.2 --no-globs --config "$HOME/.config/markdownlint/.markdownlint.jsonc" -- <paths>`
+- If the repo has a markdown pre-commit hook, structural issues (headings, fences, lists, tables, links) block on commit; cosmetic issues warn. Fix reported errors; do not "fix" disabled rules (no line wrapping, no added headings, no table padding).
+- Pre-commit check without committing, if that tooling is present: `npx --yes markdownlint-cli2@0.24.2 --no-globs --config <paths-to-markdownlint-config> -- <paths>`

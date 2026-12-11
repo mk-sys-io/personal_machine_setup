@@ -9,19 +9,25 @@ Reference only. Read when creating or reviewing a skill, or before committing a 
 - `description`: non-empty, ≤1024 chars, no XML tags, no first or second person.
 - Optional: `metadata: {opencode/autoinvoke: false}` or `disable-model-invocation: true` hides a skill from the model's list while keeping it loadable by ID.
 
-## Where skills live here
+## Where skills live in this repo
 
-- Source: `dev/harness/skills/<name>/SKILL.md`.
-- Deploy: `make dev` copies to `~/.agents/skills/`, read by OpenCode, Pi and Codex.
+- In this repo, source: `dev/harness/skills/<name>/SKILL.md`.
+- In this repo, deploy: `make dev` copies to `~/.agents/skills/` (read by OpenCode; Pi/Codex support unverified — see below).
 - OpenCode also scans `~/.config/opencode/skills`, `~/.claude/skills`, and project `.opencode/skills` / `.claude/skills` / `.agents/skills`.
 - The directory name is the ID. OpenCode treats frontmatter `name` as a display label only.
 
 ### Repo-scoped skills
 
 - Project sources are scanned from the current directory to the filesystem root, so repo-root skills load from subdirectories. Project `.opencode` is registered after global sources, so it wins on an ID collision.
-- Repo-scoped skills are committed in the repo; `make dev` does not deploy them and `git add` is required. They travel with clones/worktrees and do not load in other repos.
+- In this repo, repo-scoped skills are committed in the repo; `make dev` does not deploy them and `git add` is required. They travel with clones/worktrees and do not load in other repos.
 - Keep supporting files beside `SKILL.md`; paths are relative to the skill directory. An external tracked doc is allowed only as a one-hop exception with a stable path; never chain through a reference file.
 - Anti-patterns: absolute paths, `../../..` chains, duplicate IDs, assuming a project skill loads outside its repo. `.opencode` is OpenCode-only; `.agents` is the shared project path, but Pi/Codex support is unverified.
+
+### Portability (global vs repo-scoped)
+
+- User/global skill: cross-repo judgment only. Genericize or condition every local path, contract, and tool/skill name (“in this repo: …”, “if present”).
+- Repo-scoped skill (project-level): may name its repo’s paths, contracts, and tools freely.
+- Self-check grep for global skills: `install\.py|lib/README|docs/|tools/|dev/harness|make dev|/home/|/opt/` — every hit genericized, conditioned, or moved.
 
 ## What the model sees
 
