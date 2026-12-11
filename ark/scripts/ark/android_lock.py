@@ -304,10 +304,12 @@ def _start_channel(user: str) -> None:
         )
 
 
-def _kill_adb(user: str) -> None:
+def _kill_adb(user: str) -> bool:
     """Drop the user's adb server: a live server keeps the USB fd open, so
-    the udev change alone would not stop it until the next reboot."""
-    adb_as_user(user, "kill-server")
+    the udev change alone would not stop it until the next reboot. Returns
+    whether kill-server confirmed; callers that ignore the result keep the
+    old fire-and-forget behaviour (unlock), lock() retries on False."""
+    return adb_as_user(user, "kill-server").returncode == 0
 
 
 def _adb_rows(user: str) -> list[tuple[str, str]]:
@@ -393,6 +395,53 @@ def _wait_nodes_restored(nodes: list[str]) -> tuple[bool, str]:
     return False, last
 
 
+def _wait_locked(user: str) -> tuple[bool, str]:
+    """Wait for udev to apply the root-only rule, then prove adb is blind.
+
+    `udevadm trigger --action=change` only queues the change, so an
+    instant verify can race it: a fresh adb server started by the probe
+    still opens the not-yet-changed node and lists the phone. Poll the
+    node itself first (mode 600 root, no named ACL); only once it is
+    root-only must adb see no device, re-killing a surviving old server
+    (which keeps its USB fd) and retrying. Fail closed on timeout with
+    the last detail, in verify_locked()'s message shapes.
+    """
+    last = "not probed"
+    for attempt in range(20):
+        detail = ""
+        for node in _android_nodes():
+            p = _run(["stat", "-c", "%a %G", node], check=False)
+            got = (p.stdout or "").strip()
+            if p.returncode != 0 or got != "600 root":
+                detail = f"{node} is {got or 'missing'}, want 600 root"
+                break
+            try:
+                users = _named_acl(node)
+            except AndroidLockError as e:
+                detail = str(e)
+                break
+            if users:
+                detail = f"{node} still grants ACL access to {', '.join(users)}"
+                break
+        if detail:
+            last = detail
+        else:
+            try:
+                rows = _adb_rows(user)
+            except AndroidLockError as e:
+                return False, str(e)
+            live = [serial for serial, state in rows if state == "device"]
+            if not live:
+                return True, ""
+            last = "adb still reaches device(s): " + ", ".join(live)
+            if not _kill_adb(user):
+                last += "; adb kill-server failed"
+        if attempt == 19:
+            break
+        time.sleep(0.5)
+    return False, last
+
+
 # ── Public flow ───────────────────────────────────────────────────────────────
 
 
@@ -409,6 +458,9 @@ def lock(user: str) -> bool:
         _install_mask()
         _reload_udev()
     _kill_adb(user)
+    ok, detail = _wait_locked(user)
+    if not ok:
+        raise AndroidLockError(f"ADB host lock incomplete: {detail}")
     ok, detail = verify_locked(user)
     if not ok:
         raise AndroidLockError(f"ADB host lock incomplete: {detail}")
