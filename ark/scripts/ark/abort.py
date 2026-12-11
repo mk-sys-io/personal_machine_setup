@@ -43,7 +43,7 @@ from ark import (
     read_state,
     read_tombstone,
 )
-from ark.plan import Plan
+from ark.plan import Plan, Stage, color_enabled
 from ark.prompt import confirm
 
 # ── Paths (gomplate-rendered at deploy; repo source keeps the markers) ───────
@@ -379,6 +379,7 @@ def run(args: argparse.Namespace) -> int:
     none of restore_prep/postgres.stop/restore/reboot run.
     """
     dry_run = getattr(args, "dry_run", False)
+    color = color_enabled(getattr(args, "plain", False))
     if not dry_run:
         opslog.configure("ark", file=ARK_LOG, mode="w", base_dir=ARK_DATA_DIR)
         opslog.session("abort")
@@ -391,6 +392,16 @@ def run(args: argparse.Namespace) -> int:
             # = UNKNOWN (refuse); neither = never enabled.
             tombstone = read_tombstone()
             if tombstone is not None:
+                if dry_run:
+                    report = Plan()
+                    report.add_check(
+                        "abort-gate",
+                        True,
+                        f"closed: {tombstone.get('result')}"
+                        f" at {tombstone.get('closed_at')}",
+                    )
+                    print(report.render(color=color))
+                    return report.exit_code
                 print("Nothing to abort")
                 opslog.ok(
                     "Nothing to abort — gate closed "
@@ -406,6 +417,15 @@ def run(args: argparse.Namespace) -> int:
                     "  The gate state is UNKNOWN — inspect with: timeshift --list\n"
                     "  Run: sudo ark status"
                 )
+            if dry_run:
+                report = Plan()
+                report.add_check(
+                    "abort-gate",
+                    True,
+                    "no gate, no tombstone, no ark snapshot",
+                )
+                print(report.render(color=color))
+                return report.exit_code
             print("Nothing to abort")
             opslog.ok("Nothing to abort — no gate, no tombstone, no ark snapshot")
             opslog.end_session("abort", "OK")
@@ -422,7 +442,7 @@ def run(args: argparse.Namespace) -> int:
                 "abort-gate", True, f"armed: snapshot {state['snapshot_id']}"
             )
             report.add_check("abort-gates", False, str(e))
-            print(report.render())
+            print(report.render(color=color))
             return report.exit_code
 
         opslog.set_step("Snapshot contract")
@@ -437,7 +457,7 @@ def run(args: argparse.Namespace) -> int:
             )
             report.add_check("abort-gates", True)
             report.add_check("snapshot", False, str(e))
-            print(report.render())
+            print(report.render(color=color))
             return report.exit_code
 
         if dry_run:
@@ -448,15 +468,21 @@ def run(args: argparse.Namespace) -> int:
             report.add_check("abort-gates", True)
             report.add_check("snapshot", True, state["snapshot_id"])
             # Informational: live abort stops PostgreSQL either way (stopping
-            # an inactive unit is a no-op), so record its state, never fail
-            # on inactive alone.
+            # an inactive unit is a no-op), so record its state as SKIP
+            # (never PASS, never fail on inactive alone).
             try:
                 active = postgres.is_active()
             except ArkError as e:
                 report.add_check("postgresql-active", False, str(e))
             else:
-                report.add_check(
-                    "postgresql-active", True, "active" if active else "inactive"
+                report.stages.append(
+                    Stage(
+                        name="postgresql-active",
+                        action="",
+                        fidelity="F1",
+                        status="SKIP",
+                        detail="active" if active else "inactive",
+                    )
                 )
             # Would-clear list: exactly restore_prep()'s clear targets
             # (_CLEAR_PATHS + RESOLV_CONF), not a recursive immutable scan
@@ -472,9 +498,9 @@ def run(args: argparse.Namespace) -> int:
             report.add_will("reboot")
             report.add_unverified("rsync restore")
             report.add_unverified("restore hooks")
-            report.add_unverified("postgres stop")
-            report.add_unverified("reboot")
-            print(report.render())
+            report.add_unverified("postgres stop outcome")
+            report.add_unverified("reboot outcome")
+            print(report.render(color=color))
             return report.exit_code
 
         print(f"Abort will restore snapshot: {state['snapshot_id']}", file=sys.stderr)
@@ -500,14 +526,19 @@ def run(args: argparse.Namespace) -> int:
         restore(state["snapshot_id"])
     except ArkError as e:
         if dry_run:
-            # Null opslog would discard fail_session's message; show it.
-            print(str(e), file=sys.stderr)
-            return 1
+            # Null opslog would discard fail_session's message; render
+            # the failure as a one-check plan instead.
+            report = Plan()
+            report.add_check("abort", False, str(e))
+            print(report.render(color=color))
+            return report.exit_code
         fail_session("abort", str(e))
     except immutable_lib.ImmutableError as e:
         if dry_run:
-            print(f"restore prep failed: {e}", file=sys.stderr)
-            return 1
+            report = Plan()
+            report.add_check("restore-prep", False, f"restore prep failed: {e}")
+            print(report.render(color=color))
+            return report.exit_code
         fail_session("abort", f"restore prep failed: {e}")
     except KeyboardInterrupt:
         opslog.end_session("abort", "CANCELLED")

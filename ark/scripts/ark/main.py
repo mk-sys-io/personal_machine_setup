@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import signal
 import sys
 
 import opslog
@@ -34,6 +35,9 @@ def _rerun_line() -> str:
 
 
 def main() -> int:
+    # A closed downstream pipe (e.g. `ark enable --dry-run | head -1`)
+    # kills the process silently instead of tracebacking on flush.
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     parser = argparse.ArgumentParser(
         description="Ark — network-mode and credential CLI",
         epilog=EPILOG,
@@ -50,6 +54,9 @@ def main() -> int:
         action="store_true",
         help="print the read-only enable plan and exit (no changes)",
     )
+    enable_parser.add_argument(
+        "--plain", action="store_true", help="disable ANSI color (default: false)"
+    )
     disable_parser = subs.add_parser(
         "disable", help="disable focused mode (sudo)", allow_abbrev=False
     )
@@ -57,6 +64,9 @@ def main() -> int:
         "--dry-run",
         action="store_true",
         help="print the read-only disable plan and exit (no changes)",
+    )
+    disable_parser.add_argument(
+        "--plain", action="store_true", help="disable ANSI color (default: false)"
     )
     abort_parser = subs.add_parser(
         "abort",
@@ -67,6 +77,9 @@ def main() -> int:
         "--dry-run",
         action="store_true",
         help="print the read-only abort plan and exit (no changes)",
+    )
+    abort_parser.add_argument(
+        "--plain", action="store_true", help="disable ANSI color (default: false)"
     )
     logs_parser = subs.add_parser(
         "logs", help="show command logs (sudo)", allow_abbrev=False
@@ -180,9 +193,9 @@ def _dispatch(args: argparse.Namespace) -> None:
         opslog.session(args.command)
     try:
         if args.command == "enable":
-            cmd_enable(plan=dry_run)
+            cmd_enable(plan=dry_run, plain=args.plain)
         else:
-            cmd_disable(plan=args.dry_run)
+            cmd_disable(plan=args.dry_run, plain=args.plain)
     except KeyboardInterrupt:
         print("\nCancelled.", file=sys.stderr)
         opslog.end_session(args.command, "CANCELLED")

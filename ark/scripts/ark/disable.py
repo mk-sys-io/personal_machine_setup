@@ -35,7 +35,7 @@ from ark import (
     reboot_with_countdown,
     sudo_member,
 )
-from ark.plan import Plan, Stage
+from ark.plan import Plan, Stage, color_enabled
 from ark.prompt import confirm
 
 # ── Disable helpers ───────────────────────────────────────────────────────────
@@ -510,10 +510,10 @@ def plan_disable(user: str) -> DisablePlan:
     report.add_unverified(
         "cask plaintext/admin match (decrypt skipped)", "decryption skipped in plan"
     )
-    report.add_unverified("Headwind admin UPDATE")
-    report.add_unverified("root password chpasswd")
-    report.add_unverified("ADB unlock")
-    report.add_unverified("reboot")
+    report.add_unverified("Headwind admin reset outcome")
+    report.add_unverified("root password reset outcome")
+    report.add_unverified("ADB unlock outcome")
+    report.add_unverified("reboot outcome")
 
     # Planned mutations in _run_disable order.
     report.add_will(f"restore sudo for {user}")
@@ -537,11 +537,11 @@ def plan_disable(user: str) -> DisablePlan:
     )
 
 
-def cmd_disable(*, plan: bool = False) -> None:
+def cmd_disable(*, plan: bool = False, plain: bool = False) -> None:
     """Focused → unrestricted (ark-disable-flow.md)."""
     if plan:
         p = plan_disable(_get_user())
-        print(p.report.render())
+        print(p.report.render(color=color_enabled(plain)))
         sys.exit(p.report.exit_code)
     try:
         p = plan_disable(_get_user())

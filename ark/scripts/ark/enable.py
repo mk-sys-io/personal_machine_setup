@@ -40,7 +40,7 @@ from ark import (
     reboot_with_countdown,
     sudo_member,
 )
-from ark.plan import Plan, Stage
+from ark.plan import Plan, Stage, color_enabled
 from ark.prompt import confirm
 
 # ── Enable helpers ────────────────────────────────────────────────────────────
@@ -699,11 +699,11 @@ def plan_enable(
     )
 
 
-def cmd_enable(*, plan: bool = False) -> None:
+def cmd_enable(*, plan: bool = False, plain: bool = False) -> None:
     """Transactional focused-mode entry (ark-enable-flow.md)."""
     if plan:
         p = plan_enable(_get_user())
-        print(p.report.render())
+        print(p.report.render(color=color_enabled(plain)))
         sys.exit(p.report.exit_code)
     try:
         p = plan_enable(_get_user(), stream=True)
