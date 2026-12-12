@@ -14,7 +14,7 @@ compose. Named exceptions: `lib/65-vm.py` requires root (loop, mount,
 mkfs, chroot under `/var/lib/libvirt`); `lib/60-ark-deploy.py` and
 `lib/61-ark-policy.py` run as user and escalate internally (the old
 `lib/60-ark.sh` "runs as root" header meant escalates-internally —
-clarified; the `.sh` is archived at `plans/archive/60-ark.sh`). `REAL_HOME`'s
+clarified). `REAL_HOME`'s
 `SUDO_USER` branch is retired as unreachable.
 
 ## Why

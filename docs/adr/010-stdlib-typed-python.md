@@ -1,7 +1,6 @@
 # Ark Python is stdlib-only, fully typed, no pip
 
-- Status: Accepted (2026-09-28) · Source:
-  `plans/reference/ark/design-notes.md` (Implementation Language)
+- Status: Accepted (2026-09-28)
 
 ## Decision
 

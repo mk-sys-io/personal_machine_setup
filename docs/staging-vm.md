@@ -91,8 +91,7 @@ ships in the golden). If you're on an older golden without the agent, use
 - **Provisioning the bare VM runs `./install.py`.** The old `install.sh`
    was hardcoded to the host (committed `config.txt` through the ro mount:
    `USERNAME=mike`, `/home/mike/*` paths break `make dotfiles` and Ark's
-   `getpwnam("mike")`); it is archived under `plans/archive/system/` and
-   never runs. The VM panel works standalone (boot/status/destroy + ssh).
+   `getpwnam("mike")`); it never runs. The VM panel works standalone (boot/status/destroy + ssh).
 - **The mounted repo is read-only.** Only `/home/$USERNAME/linux_setup` is `ro`
   (virtiofs `-o ro`); the rest of the VM's home is writable. Edit the host
   original — changes appear in the VM live; the VM can't write back.

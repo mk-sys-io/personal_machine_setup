@@ -1,17 +1,14 @@
 # Makefile stays; harden clean-stale, defer managers
 
-- Status: Accepted (2026-09-28) · Source:
-  `plans/decisions/dotfile-runner-2026-09.md`
+- Status: Accepted (2026-09-28)
 
 ## Decision
 
 Dotfiles and dev deploy stay on the `Makefile` runner. This closes
-the runner question in
-`plans/archive/system/why-not-ansible-dotfile-managers.md` and
-`repo-rework.md` Phase 3. The stale-file
+the runner question. The stale-file
 problem is runner-independent, so the fix is hardening `make
 clean-stale` (all managed dirs, dry-run, max-delete abort, `comm`
-correctness — spec in `30-dotfiles-makefile.md`), not a new runner.
+correctness), not a new runner.
 Manager tools are deferred indefinitely, not adopted.
 
 ## Why

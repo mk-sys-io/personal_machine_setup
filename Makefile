@@ -120,7 +120,7 @@ dev:
 	# shellcheck global config → ~/.shellcheckrc (HOME wins over XDG)
 	cp dev/shellcheck/.shellcheckrc $(HOME)/.shellcheckrc
 	# biome shared default → ~/.config/biome/biome.json (config-home fallback;
-	# no root key, no vcs — see plans/active/global-ts-lint/biome-config-home-spec.md)
+	# no root key, no vcs)
 	cp dev/biome/shared.json $(DEPLOY_DIR)/biome/biome.json
 	rm -f $(HOME)/biome.json
 	# markdownlint shared policy → ~/.config/markdownlint/ (hook + manual runs)

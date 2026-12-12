@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Ark policy pipeline: rendered policy + live actuation (policy half of the ark
-deploy; successor of lib/60-ark.sh, archived at plans/archive/60-ark.sh).
+deploy; successor of lib/60-ark.sh).
 
 Ports deploy_sudoers → subst_templates → deploy_system_dns →
 deploy_blocklist → deploy_browser_policies → validate_configs →
-reload_services → refresh_upstream_sources (deliberate deviation from
-plans/archive/60-ark.sh:622-644: the slow, network-bound `sources download`
+reload_services → refresh_upstream_sources (deliberate deviation:
+the slow, network-bound `sources download`
 runs last so a timeout or cut cannot skip validation/reload). Static file +
 state deploy lives in 60-ark-deploy.py.
 
@@ -93,7 +93,7 @@ def deploy_sudoers() -> bool:
 
     # Phase 1 — render each source to staging. The stage is user-owned
     # (mkdtemp) and gomplate runs UNSUDO'D, exactly like the bare
-    # `gomplate` at plans/archive/60-ark.sh:187: sudo'ing the render would leave
+    # `gomplate` invocation: sudo'ing the render would leave
     # root-owned staged files the combine step below cannot read. The
     # render environment is computed here (unprivileged, and primed from
     # config.txt by render_env): a standalone run has no config.txt values
@@ -344,8 +344,8 @@ def deploy_browser_policies(data_path: str) -> bool:
 def validate_configs(data_path: str) -> bool:
     """Validate sudoers + rendered configs. Always False (pure validation)."""
     log_step("Validating configs")
-    # PATH-proof absolute visudo unifies plans/archive/60-ark.sh:212 (bare) and :247/:573
-    # (sudo secure_path) — ported fix, the .sh stays frozen.
+    # PATH-proof absolute visudo unifies the old bare lookup and
+    # sudo secure_path forms — ported fix, the .sh stays frozen.
     visudo = ark_common.find_visudo()
     if visudo is None:
         raise RuntimeError("visudo not found (checked PATH and /usr/sbin/visudo)")

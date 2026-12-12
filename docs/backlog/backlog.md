@@ -46,7 +46,7 @@ Tombstones stay one line. If a drop reason trips the ADR gate
 - problem: V1 (1.18.34) was current when this was filed; new engine work landed in V2, so migration was deliberate rather than in-place.
 - task: Evaluate migrating to OpenCode V2 (separate install, replaces V1 binary); re-check compaction-model pin and subagent resume/steer gaps first.
 - trigger: resume when V1 EOL is announced, or a V2-only feature (shared server, steer/queue) outweighs the compaction-model loss.
-- notes: Superseded 2026-11-23 — V2.4.0 is installed and in use. V1 config was normalized in memory (no rewrite needed for behavior); the V1 plugin was already deleted (`plans/active/global-ts-lint/implementation.md` Phase 1) and the inert `lsp` block was deleted. Native V2 conversion landed the same day in `dev/opencode/deploy/opencode.jsonc`: `permission`/`agent`/`provider` → `permissions`/`agents`/`providers`, MCP servers under `mcp.servers`, `npm` → `package`, `options` → `settings`, both ignored `whitelist` keys removed, and agent `temperature` dropped (V2 keeps it in `request.body` but does not send it).
+- notes: Superseded 2026-11-23 — V2.4.0 is installed and in use. V1 config was normalized in memory (no rewrite needed for behavior); the V1 plugin was already deleted and the inert `lsp` block was deleted. Native V2 conversion landed the same day in `dev/opencode/deploy/opencode.jsonc`: `permission`/`agent`/`provider` → `permissions`/`agents`/`providers`, MCP servers under `mcp.servers`, `npm` → `package`, `options` → `settings`, both ignored `whitelist` keys removed, and agent `temperature` dropped (V2 keeps it in `request.body` but does not send it).
 - resolution: 2026-11-23 — V2 adopted; config converted and checked for parity with `opencode debug config`. No migration work remains.
 
 ## 005 opencode-grep-result-permissions
@@ -170,7 +170,7 @@ Tombstones stay one line. If a drop reason trips the ADR gate
 - problem: Windows setup system (`windows/windows-setup.ps1`) is provisioned and was tested on a new system, but needs revision for: failure to install winget on LTSC IoT Enterprise, exit-code contract inconsistencies, logging system robustness, and user-facing output clarity.
 - task: Revise the Windows setup installer — harden winget bootstrap and its failure path (MANUAL INSTALL guidance), align exit codes with documented contract (activation-only failure → 3, warnings → 2), improve logging (structured step results, per-layer internet diagnostics), and clarify user-facing output (preflight summary, manual follow-ups). Re-run full target verification on `/dev/nvme0n1p4` (§8.2) before flipping WP statuses.
 - trigger: resume after Phase 1 runtime verification; un-parks independently.
-- notes: Static gates currently green; runtime gates (full run, idempotency, crash recovery, failure modes, transfer test) pending. Plan: `plans/active/windows-setup/phase1-installer.md`. NVIDIA App dropped in favor of direct DCH driver install (see setup-script.md). qBittorrent remains Debian-only (`packages/apt.txt`).
+- notes: Static gates currently green; runtime gates (full run, idempotency, crash recovery, failure modes, transfer test) pending. NVIDIA App dropped in favor of direct DCH driver install (see setup-script.md). qBittorrent remains Debian-only (`packages/apt.txt`).
 - reverify: PS parse, `bash -n`/`shellcheck` on launcher, `git diff --check`, `--check-apt`; target run on `/dev/nvme0n1p4` with exit code 0.
 
 ## 017 uv-tools-list-type

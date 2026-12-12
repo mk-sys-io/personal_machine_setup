@@ -1,12 +1,12 @@
 # gomplate renders Ark path only, strict vars
 
-- Status: Accepted (2026-09-28) · Source: `plans/archive/gomplate-migration.md`
+- Status: Accepted (2026-09-28)
 
 ## Decision
 
 Ark lockdown sources render `{{ .Env.VAR }}` via gomplate, scoped by
 `ARK_RENDER_PATHS` and self-discovered with `grep -rlZ`, replacing
-the 40-line sed `@PLACEHOLDER@` substitution in `plans/archive/60-ark.sh`. The
+the 40-line sed `@PLACEHOLDER@` substitution in the predecessor 60-ark.sh. The
 `Makefile` user path is excluded: dotfiles deploy by verbatim `cp`
 plus one sed line for the single live substitution.
 

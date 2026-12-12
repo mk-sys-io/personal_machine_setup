@@ -1,7 +1,6 @@
 # VPN defense is friction, not a wall
 
-- Status: Accepted (2026-09-28) · Source:
-  `plans/completed/vpn-usage-mitigation.md`
+- Status: Accepted (2026-09-28)
 
 ## Decision
 

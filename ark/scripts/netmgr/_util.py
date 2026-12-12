@@ -1,7 +1,6 @@
 """Subprocess helpers shared by netmgr modules.
 
-Absorbs run() from ark.py (see
-plans/ark-rework/networking-architecture-rework.md). Gomplate-templated:
+Absorbs run() from ark.py. Gomplate-templated:
 the constant is quoted and int()-wrapped so the raw source stays valid
 Python (parity with the cask_lib.py int-token pattern).
 """

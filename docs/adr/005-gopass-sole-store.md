@@ -3,8 +3,7 @@
 - Status: Superseded (2026-10-21) by the gopass removal — Bitwarden
   (external) + /dev/tty prompts replace the store. See
   docs/postmortem/gopass-removal-postmortem.md.
-- Was: Accepted (2026-09-28) · Source:
-  `plans/completed/gopass-api-key-management.md`
+- Was: Accepted (2026-09-28)
 
 ## Decision
 

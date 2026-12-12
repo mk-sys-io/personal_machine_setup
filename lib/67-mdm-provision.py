@@ -25,8 +25,8 @@ continues with the device handoff; the provisioning payload is still derived
 live from config.txt + the public endpoints and written to
 ~/.cache/mdm/init.json with BASE_URL = http://127.0.0.1:8080. On success,
 prints the --ensure-device repair command when server-issued app URLs are
-stale. --capture [--dry-run]: post-enrollment profile capture (context.md
-§3.6). --ensure-device: guarantee the server-side device row exists,
+stale. --capture [--dry-run]: post-enrollment profile capture.
+--ensure-device: guarantee the server-side device row exists,
 (re)generate init.json, and re-point stale application-version URLs
 (MDM_DOMAIN hosts and private/loopback IP literals) to http://127.0.0.1:8080 -
 one of two server-mutating, password-asking flows (--enroll applies policy

@@ -1,7 +1,6 @@
 # Test every change in a disposable full-replica VM
 
-- Status: Accepted (2026-09-28) · Source:
-  `plans/completed/staging-vm.md`
+- Status: Accepted (2026-09-28)
 
 ## Decision
 

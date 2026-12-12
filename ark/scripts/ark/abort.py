@@ -17,7 +17,6 @@ the process dies; ``END abort: OK`` is written by the deployed restore-hook
 (``/etc/timeshift/restore-hooks.d/99-ark-abort-log``), never by this module.
 Control returning from the restore call is therefore a failure path.
 
-Grounded in ark-abort-flow.md (plans/ark-rework/ark-abort-flow.md).
 """
 
 from __future__ import annotations
@@ -387,7 +386,7 @@ def run(args: argparse.Namespace) -> int:
         opslog.set_step("Gate")
         state = read_state()
         if state is None:
-            # Precedence (context.md, Abort-gate contract): gate absent +
+            # Precedence (Abort-gate contract): gate absent +
             # tombstone present = CLOSED; tombstone absent + an ark snapshot
             # = UNKNOWN (refuse); neither = never enabled.
             tombstone = read_tombstone()

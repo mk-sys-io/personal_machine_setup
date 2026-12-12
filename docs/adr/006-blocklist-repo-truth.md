@@ -1,7 +1,6 @@
 # Repo blocklists are truth; netmgr syncs to root-owned live
 
-- Status: Accepted (2026-09-28) · Source:
-  `plans/completed/netmgr-improvements.md`
+- Status: Accepted (2026-09-28)
 
 ## Decision
 

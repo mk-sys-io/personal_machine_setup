@@ -24,7 +24,7 @@
       "kind": "keep_system",
       "action": 1,
       "show_icon": true,
-      "note": "Preinstalled GMS system app (profile/packages-system.txt:66); updated APK lives in /data/app (packages-f.txt:72). Update/install channel for GMS apps."
+      "note": "Preinstalled GMS system app; updated APK lives in /data/app. Update/install channel for GMS apps."
     },
     {
       "pkg": "com.x8bit.bitwarden",
@@ -67,7 +67,7 @@
       "kind": "whitelist",
       "action": 1,
       "show_icon": true,
-      "note": "Real package ID per profile/manifest.json (eu.livesport.FlashScore_com); formerly com.flashscore.mobile (incorrect)"
+      "note": "Real package ID eu.livesport.FlashScore_com; formerly com.flashscore.mobile (incorrect)"
     },
     {
       "pkg": "org.localsend.localsend_app",
@@ -127,7 +127,7 @@
       "kind": "keep_system",
       "action": 1,
       "show_icon": true,
-      "note": "OEM-specific; only calculator package on this device (ADB pm list packages); profile/packages-f.txt:251"
+      "note": "OEM-specific; only calculator package on this device (ADB pm list packages)"
     },
     {
       "pkg": "com.transsion.deskclock",
@@ -135,7 +135,7 @@
       "kind": "keep_system",
       "action": 1,
       "show_icon": true,
-      "note": "OEM-specific; only clock package on this device (ADB pm list packages); profile/packages-f.txt:269"
+      "note": "OEM-specific; only clock package on this device (ADB pm list packages)"
     },
     {
       "pkg": "com.transsion.camera",
@@ -143,7 +143,7 @@
       "kind": "keep_system",
       "action": 1,
       "show_icon": true,
-      "note": "OEM-specific; only camera package on this device (ADB pm list packages); profile/packages-f.txt:104"
+      "note": "OEM-specific; only camera package on this device (ADB pm list packages)"
     },
     {
       "pkg": "com.transsion.filemanagerx",
@@ -254,7 +254,7 @@
       "pkg": "com.android.settings",
       "name": "Settings",
       "show_icon": true,
-      "note": "AOSP package retained by XOS (TranSettings.apk); live ADB: /system_ext/priv-app/TranSettings/TranSettings.apk; profile/packages-f.txt:216"
+      "note": "AOSP package retained by XOS (TranSettings.apk); live ADB: /system_ext/priv-app/TranSettings/TranSettings.apk"
     },
     {
       "pkg": "com.android.shell",

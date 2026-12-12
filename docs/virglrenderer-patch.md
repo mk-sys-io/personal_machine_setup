@@ -62,7 +62,7 @@ converges via a marker file). Build dependencies live in `packages/apt.txt`
 | Patched lib + marker | `/usr/local/lib/libvirglrenderer*`, `/usr/local/share/virglrenderer-patch-commit` | **KEEP** | **KEEP** | **DELETE** (`rm … && ldconfig`) |
 | Build convergence | `lib/65-vm.py` `ensure_virgl_patched()` + `--rebuild-lib` | **KEEP** | **KEEP** | **DELETE** (function + call site) |
 | Build-dep block | `packages/apt.txt` TEMPORARY block | **KEEP** | **KEEP** | **DELETE** (after promotion check) |
-| Runbook (this doc) | `docs/virglrenderer-patch.md` | **KEEP** | **UPDATE** status line | **DELETE** (archive under `plans/archive/system/`) |
+| Runbook (this doc) | `docs/virglrenderer-patch.md` | **KEEP** | **UPDATE** status line | **DELETE** |
 | VM display docs | `docs/staging-vm.md` cursor paragraph | **KEEP** (pointer) | **UPDATE** ("no action needed") | **DELETE** pointer |
 | AppArmor fragment | `system/apparmor.d/local/abstractions/libvirt-qemu` (+ live `/etc/apparmor.d/local/abstractions/libvirt-qemu`) | **KEEP** | **KEEP** | **DELETE** (delete repo file + `rm` live copy) |
 | VM display template | `vm/domain.xml.template` (VirGL on) | **KEEP** | **KEEP** | **KEEP** (VirGL stays on) |
@@ -111,7 +111,7 @@ curl -fsS 'https://salsa.debian.org/api/v4/projects/debian%2Fvirglrenderer/repos
 4. Delete `ensure_virgl_patched()` and its call site + `--rebuild-lib` flag from `lib/65-vm.py`.
 4b. Delete `ensure_apparmor_libvirt_local()` and its call site (and the deployed file) from `lib/65-vm.py`.
 5. Delete the TEMPORARY block from `packages/apt.txt`.
-6. Delete this runbook (archive under `plans/archive/system/` per repo convention) and the pointer in `docs/staging-vm.md`.
+6. Delete this runbook and the pointer in `docs/staging-vm.md`.
 7. Verify: `ldconfig -p | grep virglrenderer` shows only `/usr/lib/…`; `vm shutdown && vm boot`; `vm view` → cursor upright, no glitching.
 
 ## Promotion rule
