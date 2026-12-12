@@ -95,20 +95,32 @@ def check_prereqs() -> str:
     return tle_path if tle_path is not None else find_tle()
 
 
-def _check_dns_resolution(host: str, *, retries: int = 2, delay: int = 3) -> None:
+def _check_dns_resolution(host: str, *, retries: int = 3, delay: int = 3) -> None:
+    # check=False: failures are handled here (retry, then NetworkError) —
+    # _util.run's ERROR log would misreport a transient stall as fatal.
+    # The 10s argv budget gives the resolver (5s per nameserver) room for
+    # one retry before `timeout` kills getent with exit 124.
     for attempt in range(retries):
+        ok = False
         try:
-            run(["timeout", "5", "getent", "hosts", host], timeout=10)
-            return
+            r = run(
+                ["timeout", "10", "getent", "hosts", host],
+                timeout=15,
+                check=False,
+            )
+            ok = r.returncode == 0
         except (subprocess.SubprocessError, OSError):
-            if attempt < retries - 1:
-                opslog.info(
-                    "DNS check failed (attempt %d/%d), retrying in %ds",
-                    attempt + 1,
-                    retries,
-                    delay,
-                )
-                time.sleep(delay)
+            ok = False
+        if ok:
+            return
+        if attempt < retries - 1:
+            opslog.info(
+                "DNS check failed (attempt %d/%d), retrying in %ds",
+                attempt + 1,
+                retries,
+                delay,
+            )
+            time.sleep(delay)
     raise NetworkError(f"cannot resolve {host} (DNS failed)")
 
 
@@ -121,12 +133,16 @@ def _check_tcp_connectivity(host: str, port: int = 443) -> None:
 
 
 def _check_tle_metadata(tle_bin: str) -> None:
+    # check=False: handled here like _check_dns_resolution — a drand
+    # outage is a clean gate finding, not a subprocess ERROR.
     try:
-        r = run([tle_bin, "--metadata"], timeout=30)
-        if "chain_hash" not in r.stdout:
-            raise NetworkError("tle cannot reach drand timelock network")
-    except subprocess.CalledProcessError:
+        r = run([tle_bin, "--metadata"], timeout=30, check=False)
+    except (subprocess.SubprocessError, OSError):
         raise NetworkError("tle --metadata failed — cannot reach drand") from None
+    if r.returncode != 0:
+        raise NetworkError("tle --metadata failed — cannot reach drand")
+    if "chain_hash" not in r.stdout:
+        raise NetworkError("tle cannot reach drand timelock network")
 
 
 # ── File/prerequisite checks ──────────────────────────────────────────────────
