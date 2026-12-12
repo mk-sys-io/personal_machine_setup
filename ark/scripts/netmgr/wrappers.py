@@ -25,6 +25,7 @@ from .guards import require_unrestricted
 
 # Gomplate-templated constants
 NETNS_EXEC_ALLOWLIST = "{{ .Env.ARK_DATA_PATH }}/netns-exec-allowlist.txt"
+SEED_ALLOWLIST = "{{ .Env.ARK_REPO_ETC_PATH }}/netns-exec-allowlist.txt"
 USERNAME = "{{ .Env.USERNAME }}"
 
 SHIM_DIR = "/usr/local/bin"
@@ -61,11 +62,30 @@ class DeployPlan:
     are on-disk thin-shim names no grant backs, sorted. `missing_targets`
     are realpaths of grants whose target binary no longer exists, in
     allowlist order; like the prior `deploy()`, they are still rendered.
+    `missing_shims` are wanted shim names absent on disk and
+    `drifted_shims` are wanted names whose on-disk body differs from the
+    rendered body, both in write order (`inet` included).
     """
 
     shims_to_write: dict[str, str]
     stale_shims: tuple[str, ...]
     missing_targets: tuple[str, ...]
+    missing_shims: tuple[str, ...] = ()
+    drifted_shims: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class GrantStatus:
+    """Enable-gate verdict for the namespace allowlist (see `grant_findings`).
+
+    `failures` block enable; `warnings` surface without blocking (zero
+    utilities is a legitimate configuration); `grants` are the deployed
+    grants (empty when the deployed file itself failed to load).
+    """
+
+    failures: tuple[str, ...]
+    warnings: tuple[str, ...]
+    grants: tuple[Grant, ...]
 
 
 # ── Grant reading ─────────────────────────────────────────────────────────────
@@ -149,6 +169,61 @@ def command_permitted(argv0: str, path: str | None = None) -> bool:
     return any(g.realpath == resolved for g in load_grants(path, missing_ok=False))
 
 
+def grant_findings(
+    deployed_path: str | None = None, seed_path: str | None = None
+) -> GrantStatus:
+    """Strict-tier allowlist status for the `ark enable` gate.
+
+    Failures (each names its fix): deployed allowlist missing/unreadable or
+    invalid; seed allowlist missing/unreadable or invalid; a seed grant
+    absent from the deployed allowlist (deployed-only grants pass — the
+    `exec-grant add` → sync-to-seed workflow is legitimate interim state).
+    Warning (never a failure): both files exist with zero grants — no
+    utilities is a legitimate choice, but it must be a visible one because
+    focused mode then has no namespace internet for any app until timelock
+    expiry. Never raises for file/parse problems; they become failures.
+    """
+    if deployed_path is None:
+        deployed_path = NETNS_EXEC_ALLOWLIST
+    if seed_path is None:
+        seed_path = SEED_ALLOWLIST
+    failures: list[str] = []
+    try:
+        deployed = load_grants(deployed_path, missing_ok=False)
+    except WrapperError as e:
+        return GrantStatus((str(e),), (), ())
+    seed: list[Grant] | None = None
+    try:
+        seed_text = Path(seed_path).read_text()
+    except OSError:
+        failures.append(
+            f"seed allowlist missing or unreadable: {seed_path} — fix: restore"
+            " etc/ark/netns-exec-allowlist.txt in the repo, then"
+            " ./install.py --only 60,61"
+        )
+    else:
+        try:
+            seed = parse_allowlist(seed_text, seed_path)
+        except WrapperError as e:
+            failures.append(str(e))
+    if seed is not None:
+        deployed_realpaths = {g.realpath for g in deployed}
+        undeployed = [g.path for g in seed if g.realpath not in deployed_realpaths]
+        if undeployed:
+            failures.append(
+                "seed grant(s) not in deployed allowlist: "
+                + ", ".join(undeployed)
+                + " — fix: ./install.py --only 60,61"
+            )
+    warnings: list[str] = []
+    if not failures and not deployed and seed is not None and not seed:
+        warnings.append(
+            "no utilities configured (allowlist empty/comments-only)"
+            " — no app will have namespace internet in focused mode"
+        )
+    return GrantStatus(tuple(failures), tuple(warnings), tuple(deployed))
+
+
 # ── Binary resolution ─────────────────────────────────────────────────────────
 
 
@@ -218,7 +293,8 @@ def plan_deploy() -> DeployPlan:
     Reads grants and scans SHIM_DIR only — writes nothing, chmods
     nothing, and does not call `require_unrestricted()`. Reports the
     shims that would be written (grants in allowlist order, then inet),
-    the stale shims that would be removed, and missing target binaries.
+    the stale shims that would be removed, missing target binaries, and
+    wanted shims missing/drifted on disk vs the rendered bodies.
     """
     grants = read_grants()
     shims_to_write: dict[str, str] = {}
@@ -231,10 +307,23 @@ def plan_deploy() -> DeployPlan:
         if g.missing:
             missing_targets.append(g.realpath)
     shims_to_write[INET_NAME] = INET_SHIM
+    shim_dir = Path(SHIM_DIR)
+    missing_shims: list[str] = []
+    drifted_shims: list[str] = []
+    for name, body in shims_to_write.items():
+        try:
+            on_disk = (shim_dir / name).read_text()
+        except OSError:
+            missing_shims.append(name)
+            continue
+        if on_disk != body:
+            drifted_shims.append(name)
     return DeployPlan(
         shims_to_write=shims_to_write,
         stale_shims=tuple(sorted(_stale_shim_names(current))),
         missing_targets=tuple(missing_targets),
+        missing_shims=tuple(missing_shims),
+        drifted_shims=tuple(drifted_shims),
     )
 
 

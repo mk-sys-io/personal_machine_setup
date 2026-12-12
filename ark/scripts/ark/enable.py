@@ -257,6 +257,8 @@ class EnablePlan:
     prune_list: list[str]
     duration: int | None
     tle_path: str | None
+    wrapper_names: tuple[str, ...]
+    wrapper_warning: str
 
 
 def plan_enable(
@@ -510,6 +512,8 @@ def plan_enable(
             "chromium-bookmarks", True, f"{len(rendered_bookmarks)} rendered"
         )
 
+    wrapper_names: tuple[str, ...] = ()
+    wrapper_warning = ""
     try:
         deploy_plan = netmgr.wrappers.plan_deploy()
         for body in deploy_plan.shims_to_write.values():
@@ -517,7 +521,18 @@ def plan_enable(
     except _PLAN_CHECK_ERRORS as e:
         report.add_check("wrapper-shims", False, str(e))
     else:
-        detail = f"{len(deploy_plan.shims_to_write)} shims valid"
+        app_shims = len(deploy_plan.shims_to_write) - 1  # grants; inet is last
+        detail = f"{app_shims} app shim(s) + inet valid"
+        if deploy_plan.missing_shims:
+            detail += (
+                f"; not yet deployed: {', '.join(deploy_plan.missing_shims)}"
+                " (will deploy on enable)"
+            )
+        if deploy_plan.drifted_shims:
+            detail += (
+                f"; drifted: {', '.join(deploy_plan.drifted_shims)}"
+                " (will rewrite on enable)"
+            )
         if deploy_plan.stale_shims:
             detail += f"; stale: {', '.join(deploy_plan.stale_shims)}"
         report.add_check("wrapper-shims", True, detail)
@@ -535,6 +550,35 @@ def plan_enable(
                         + ", ".join(deploy_plan.missing_targets)
                     ),
                 )
+            )
+
+    # Grant presence/parity is a hard gate: a forgotten grant is locked in
+    # for the whole timelock (add/deploy require unrestricted). Zero grants
+    # in both files is legitimate, so it warns (SKIP) instead of failing.
+    try:
+        grant_status = netmgr.wrappers.grant_findings()
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("wrapper-grants", False, str(e))
+    else:
+        wrapper_names = tuple(os.path.basename(g.realpath) for g in grant_status.grants)
+        if grant_status.failures:
+            report.add_check("wrapper-grants", False, "; ".join(grant_status.failures))
+        elif grant_status.warnings:
+            wrapper_warning = "; ".join(grant_status.warnings)
+            report.stages.append(
+                Stage(
+                    name="wrapper-grants",
+                    action="",
+                    fidelity="F1",
+                    status="SKIP",
+                    detail=f"warning: {wrapper_warning}",
+                )
+            )
+        else:
+            report.add_check(
+                "wrapper-grants",
+                True,
+                f"{len(grant_status.grants)} grant(s): " + ", ".join(wrapper_names),
             )
 
     android_rendered: str | None = None
@@ -709,6 +753,8 @@ def plan_enable(
         prune_list=prune_list,
         duration=parsed_duration,
         tle_path=tle_path,
+        wrapper_names=wrapper_names,
+        wrapper_warning=wrapper_warning,
     )
 
 
@@ -788,6 +834,8 @@ def _run_enable(plan: EnablePlan) -> None:
         opslog.ok("no package drift since last baseline")
     opslog.ok("network + credential prerequisites pass")
     opslog.ok("timeshift ark-exclusive")
+    if plan.wrapper_warning:
+        opslog.warn(f"wrapper grants: {plan.wrapper_warning}")
 
     # ── Phase 2 — Confirmations + snapshot + state file ───────────────────────
     opslog.set_step("Impact confirmation")
@@ -803,6 +851,16 @@ def _run_enable(plan: EnablePlan) -> None:
     )
     print("    - Configure dnsmasq allowlist (focused)", file=sys.stderr)
     print("    - Apply nftables firewall rules (focused)", file=sys.stderr)
+    print(
+        "    - Deploy network wrappers ("
+        + (
+            ", ".join([*plan.wrapper_names, "inet"])
+            if plan.wrapper_names
+            else "inet only — no utilities configured"
+        )
+        + ")",
+        file=sys.stderr,
+    )
     print("    - Deploy browser policies (Chrome)", file=sys.stderr)
     print("    - Deploy bookmarks", file=sys.stderr)
     print("    - Lock host-side ADB access", file=sys.stderr)
@@ -927,6 +985,14 @@ def _run_enable(plan: EnablePlan) -> None:
         netmgr.firewall.apply("focused")
         # Rebuild shims + inet while mode is still unrestricted (deploy requires it)
         netmgr.wrappers.deploy()
+        # Read back: wanted shims must now match the rendered bodies exactly.
+        after = netmgr.wrappers.plan_deploy()
+        if after.missing_shims or after.drifted_shims:
+            raise netmgr.wrappers.WrapperError(
+                "wrapper deploy verification failed:"
+                f" missing {', '.join(after.missing_shims) or 'none'};"
+                f" drifted {', '.join(after.drifted_shims) or 'none'}"
+            )
     except (
         subprocess.SubprocessError,
         RuntimeError,
@@ -936,6 +1002,7 @@ def _run_enable(plan: EnablePlan) -> None:
         raise _EnableError(
             f"network configuration failed ({e})\n  {_ABORT_HINT}"
         ) from None
+    opslog.ok("network wrappers deployed: " + ", ".join([*plan.wrapper_names, "inet"]))
 
     opslog.set_step("Browser policies")
     try:

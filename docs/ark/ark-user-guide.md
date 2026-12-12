@@ -556,6 +556,15 @@ Manage the namespace allowlist (`add`/`remove` are `unrestricted` + root;
   `ark disable` does not deploy; only needed manually after hand-editing
   the allowlist seed.
 
+- `ark enable` gates the allowlist (`wrapper-grants` check, shared
+  `wrappers.grant_findings()`): deployed file missing/unreadable, seed
+  file missing/unreadable, or a seed grant not yet deployed FAILs with the
+  fix (`./install.py --only 60,61`). Both files existing with zero grants
+  is legitimate: enable proceeds with a warning that no app will have
+  namespace internet in focused mode. Editing the allowlist after enable
+  requires `ark disable` first (timelock expiry), so grant errors must be
+  fixed before enabling.
+
 ### `netmgr stats`
 
 Per-file domain counts. Requires root.
