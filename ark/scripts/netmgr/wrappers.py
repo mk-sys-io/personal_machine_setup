@@ -1,9 +1,11 @@
 """Namespace exec ergonomics — the only place the shim pattern code lives.
 
-Owns everything between the data-driven allowlist and the user's PATH: reading
-grants, resolving binary names deterministically, rendering thin shims, and
-deploying shims to /usr/local/bin. Thin shims are non-privileged ergonomics —
-the allowlist is the gate, and `_validate_command` in namespace.py enforces it.
+Owns everything between the data-driven allowlist and the user's PATH: reading,
+parsing, and validating grants (the single allowlist semantics — namespace.py
+delegates to `command_permitted` and keeps only grant editing/exec dispatch),
+resolving binary names deterministically, rendering thin shims, and deploying
+shims to /usr/local/bin. Thin shims are non-privileged ergonomics — the
+allowlist is the gate.
 
 Gomplate-templated: the constants are quoted so the raw source stays valid
 Python (parity with the netmgr module pattern).
@@ -67,14 +69,16 @@ class DeployPlan:
 
 
 # ── Grant reading ─────────────────────────────────────────────────────────────
+#
+# Single allowlist semantics for every consumer. Read tiers are deliberate:
+# tolerant readers (list/status/edit) treat a missing file as empty, while the
+# strict tier (command validation, enable gate) fails closed naming the fix.
+# Parsing rules (skip blanks/comments, exactly one path token, unconditional
+# realpath) live only in parse_allowlist() so sites cannot drift.
 
 
-def read_grants() -> list[Grant]:
-    """Parse the deployed allowlist (`path` lines) into Grant objects."""
-    try:
-        text = Path(NETNS_EXEC_ALLOWLIST).read_text()
-    except OSError:
-        return []
+def parse_allowlist(text: str, source: str) -> list[Grant]:
+    """Parse allowlist `text` from `source` into Grant objects (strict)."""
     grants: list[Grant] = []
     for raw in text.splitlines():
         line = raw.strip()
@@ -83,7 +87,7 @@ def read_grants() -> list[Grant]:
         parts = line.split()
         if len(parts) != 1:
             raise WrapperError(
-                f"invalid allowlist line in {NETNS_EXEC_ALLOWLIST}: {line!r} (expected a single path)"
+                f"invalid allowlist line in {source}: {line!r} (expected a single path)"
             )
         path = parts[0]
         realpath = os.path.realpath(path)
@@ -95,6 +99,54 @@ def read_grants() -> list[Grant]:
             )
         )
     return grants
+
+
+def load_grants(path: str | None = None, *, missing_ok: bool = True) -> list[Grant]:
+    """Load grants from `path` (default: the deployed allowlist).
+
+    Missing/unreadable file: empty list when `missing_ok`, else WrapperError
+    naming the redeploy fix. Invalid lines raise via `parse_allowlist`.
+    """
+    if path is None:
+        path = NETNS_EXEC_ALLOWLIST
+    try:
+        text = Path(path).read_text()
+    except OSError:
+        if missing_ok:
+            return []
+        raise WrapperError(
+            f"allowlist missing or unreadable: {path} — fix: ./install.py --only 60,61"
+        ) from None
+    return parse_allowlist(text, path)
+
+
+def read_grants() -> list[Grant]:
+    """Parse the deployed allowlist (`path` lines) into Grant objects.
+
+    Tolerant tier: a missing deployed file reads as no grants.
+    """
+    return load_grants()
+
+
+def read_allowlist_lines(path: str | None = None) -> list[str]:
+    """Raw deployed allowlist lines for editing; empty list when absent."""
+    if path is None:
+        path = NETNS_EXEC_ALLOWLIST
+    try:
+        with open(path) as f:
+            return f.readlines()
+    except OSError:
+        return []
+
+
+def command_permitted(argv0: str, path: str | None = None) -> bool:
+    """Whether `argv0` matches a grant in the strict-tier allowlist at `path`.
+
+    Both sides are realpath-normalized unconditionally. Missing/unreadable or
+    invalid allowlist raises WrapperError (fail closed, never a match).
+    """
+    resolved = os.path.realpath(argv0)
+    return any(g.realpath == resolved for g in load_grants(path, missing_ok=False))
 
 
 # ── Binary resolution ─────────────────────────────────────────────────────────

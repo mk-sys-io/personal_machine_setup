@@ -36,7 +36,7 @@ DNS_PRIMARY = "{{ .Env.DNS_PRIMARY }}"
 KEEPALIVE_TIME = int("{{ .Env.NETNS_KEEPALIVE_TIME }}")
 KEEPALIVE_INTVL = int("{{ .Env.NETNS_KEEPALIVE_INTVL }}")
 KEEPALIVE_PROBES = int("{{ .Env.NETNS_KEEPALIVE_PROBES }}")
-NETNS_EXEC_ALLOWLIST = "{{ .Env.ARK_DATA_PATH }}/netns-exec-allowlist.txt"
+NETNS_EXEC_ALLOWLIST = wrappers.NETNS_EXEC_ALLOWLIST
 ENV_ALLOW = (
     "XDG_RUNTIME_DIR",
     "WAYLAND_DISPLAY",
@@ -378,12 +378,8 @@ def _fmt_grant(realpath: str) -> str:
 
 
 def _read_allowlist() -> list[str]:
-    """Read deployed allowlist lines; empty list when absent."""
-    try:
-        with open(NETNS_EXEC_ALLOWLIST) as f:
-            return f.readlines()
-    except OSError:
-        return []
+    """Read deployed allowlist lines; empty list when absent (wrappers tier)."""
+    return wrappers.read_allowlist_lines()
 
 
 def _write_allowlist(lines: list[str]) -> None:
@@ -541,24 +537,13 @@ def _validate_command(cmd: list[str]) -> None:
     if not cmd:
         raise NamespaceError("no command specified")
 
-    bin_path = cmd[0]
-    resolved = os.path.realpath(bin_path) if os.path.exists(bin_path) else bin_path
-
-    for raw in Path(NETNS_EXEC_ALLOWLIST).read_text().splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split()
-        if len(parts) != 1:
-            raise NamespaceError(
-                f"invalid allowlist line in {NETNS_EXEC_ALLOWLIST}: {line!r} (expected a single path)"
-            )
-        entry_path = (
-            os.path.realpath(parts[0]) if os.path.exists(parts[0]) else parts[0]
-        )
-
-        if resolved != entry_path:
-            continue
+    # Strict tier lives in wrappers (single allowlist semantics); this
+    # boundary only translates its errors to NamespaceError for main().
+    try:
+        permitted = wrappers.command_permitted(cmd[0])
+    except wrappers.WrapperError as e:
+        raise NamespaceError(str(e)) from None
+    if permitted:
         return
 
     raise NamespaceError(
