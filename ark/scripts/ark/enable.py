@@ -587,6 +587,19 @@ def plan_enable(
             )
 
     try:
+        acct_findings = android_lock.account_findings(user)
+    except _PLAN_CHECK_ERRORS as e:
+        report.add_check("android-lock-accounts", False, str(e))
+    else:
+        report.add_check(
+            "android-lock-accounts",
+            not acct_findings,
+            "; ".join(acct_findings)
+            if acct_findings
+            else f"single login user '{user}'",
+        )
+
+    try:
         traces = lib.trace_inventory()
     except _PLAN_CHECK_ERRORS as e:
         report.add_check("user-trace-inventory", False, str(e))

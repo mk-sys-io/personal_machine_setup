@@ -15,7 +15,9 @@ would not lock ADB. The lock is mask-plus-copy instead:
     every replayed or replugged event and the node never stays 600 root.
     The rule aims at MODE 0600; a node replayed from its packaged-rule
     state can settle at clean 660 root once extended ACLs are stripped,
-    which the lock also accepts (see `_locked_node_failure`).
+    which the lock also accepts (see `_locked_node_failure`). Acceptance
+    rests on account premises — single login user, clean root group, no
+    other sudo-equivalent account — enforced by `account_findings()`.
 
 This is runtime state, not deploy output: `ark enable` writes both files and
 `ark disable` removes them. Nothing here is immutable. Phone-side debugging
@@ -36,6 +38,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import opslog
@@ -73,6 +76,14 @@ ADB_CLASS = ("ff", "42", "01")
 NAMED_ACL_RE = re.compile(r"^(user|group):([^:\s]+):", re.MULTILINE)
 GROUP_ACL_RE = re.compile(r"^group::(\S+)", re.MULTILINE)
 MASK_ACL_RE = re.compile(r"^mask::(\S+)", re.MULTILINE)
+# Account-premise vocabulary for account_findings(): candidate
+# root-equivalent group names (existence-filtered at runtime; Debian's
+# operative one is sudo), non-login shell names, and the login.defs path
+# whose UID_MIN is read at runtime (fallback: the Debian default).
+ROOT_EQUIV_GROUPS = ("sudo", "admin", "wheel")
+_NOLOGIN_SHELLS = {"nologin", "false"}
+LOGIN_DEFS = "/etc/login.defs"
+LOGIN_UID_FALLBACK = 1000
 
 
 class AndroidLockError(ArkError):
@@ -583,6 +594,92 @@ def _user_in_root_group(user: str) -> bool:
     return pw.pw_gid == 0 or user in root_group.gr_mem
 
 
+def _parse_login_uid_min(lines: Sequence[str]) -> int:
+    """Last valid UID_MIN in login.defs lines, else the Debian fallback.
+
+    UID_MIN is the machine's own policy for which uids count as login
+    users, so it is read from /etc/login.defs at runtime rather than
+    embedded here as a copy that can drift from useradd's behaviour.
+    """
+    value = LOGIN_UID_FALLBACK
+    for line in lines:
+        m = re.match(r"\s*UID_MIN\s+(\d+)", line)
+        if m:
+            candidate = int(m.group(1))
+            if 0 < candidate < 65536:
+                value = candidate
+    return value
+
+
+def _login_uid_min() -> int:
+    try:
+        lines = Path(LOGIN_DEFS).read_text().splitlines()
+    except OSError:
+        return LOGIN_UID_FALLBACK
+    return _parse_login_uid_min(lines)
+
+
+def account_findings(
+    user: str,
+    passwd_entries: Sequence[pwd.struct_passwd] | None = None,
+    group_entries: Sequence[grp.struct_group] | None = None,
+    login_uid_min: int | None = None,
+) -> list[str]:
+    """Account premises the clean-660 acceptance rests on (ADR 020).
+
+    Findings (empty list = premise holds):
+
+    * a non-root account in the root group — it opens a clean 660 node
+      through group permission, which `_locked_node_failure` cannot see
+      because it only judges the target user;
+    * a uid-0 alias account, or another account in a sudo-equivalent
+      group (sudo/admin/wheel when present) — root-equivalent for both
+      600 and 660, and enable removes sudo only from the target user;
+    * a second login-capable user — a single-operator policy premise
+      (ADR 020 revisit trigger), even though node permissions alone
+      deny them.
+
+    The login threshold is the machine's UID_MIN from /etc/login.defs
+    (see `_login_uid_min`); the special `nobody` account is excluded by
+    name. Setgid-root and file-capability binaries are deliberately
+    not screened — accepted residual risk (ADR 020).
+    """
+    entries = list(pwd.getpwall()) if passwd_entries is None else list(passwd_entries)
+    groups = list(grp.getgrall()) if group_entries is None else list(group_entries)
+    if login_uid_min is None:
+        login_uid_min = _login_uid_min()
+    findings: list[str] = []
+    if user not in {e.pw_name for e in entries}:
+        findings.append(f"cannot resolve user {user!r} — cannot prove account premise")
+    root_group = next((g for g in groups if g.gr_name == "root"), None)
+    if root_group is None:
+        findings.append("root group missing — cannot prove account premise")
+        root_members: set[str] = set()
+    else:
+        root_members = set(root_group.gr_mem)
+    for entry in entries:
+        name = entry.pw_name
+        if name != "root" and entry.pw_uid == 0:
+            findings.append(f"uid0 alias '{name}'")
+        if name != "root" and (entry.pw_gid == 0 or name in root_members):
+            findings.append(f"'{name}' in root group")
+        if name not in (user, "root"):
+            for group_name in ROOT_EQUIV_GROUPS:
+                group = next((g for g in groups if g.gr_name == group_name), None)
+                if group is not None and (
+                    entry.pw_gid == group.gr_gid or name in group.gr_mem
+                ):
+                    findings.append(f"'{name}' in {group_name} group")
+        if (
+            name != user
+            and name != "nobody"
+            and entry.pw_uid >= login_uid_min
+            and Path(entry.pw_shell).name not in _NOLOGIN_SHELLS
+        ):
+            findings.append(f"second login user '{name}'")
+    return findings
+
+
 def _locked_node_failure(node: str, syspath: str, allow_group: bool) -> str:
     """Failure detail for one node, or "" when the node is locked.
 
@@ -712,6 +809,12 @@ def lock(user: str) -> bool:
     """Lock ADB on the host. True when the rule files changed; False when
     they were already in place (the channel and adb are re-converged)."""
     _require_root()
+    findings = account_findings(user)
+    if findings:
+        raise AndroidLockError(
+            "ADB host lock refused — accounts break the lock premise: "
+            + "; ".join(findings)
+        )
     wanted = render(_packaged_text())
     validate_rules(wanted)
     untag_name, untag_text = _untag_rule()

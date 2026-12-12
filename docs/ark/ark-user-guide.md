@@ -279,8 +279,13 @@ hook never takes `ark.lock`; `ark abort` holds it. **`ark abort` has no `--now`.
 
 Direction: stat `600` alone is not proof of locked. The lock untags
 `uaccess` after systemd's adder, strips extended ACLs, and accepts clean
-`660 root` when the user is outside the `root` group (ADR 020). Revisit if
-the user joins `root` or a replug/reboot re-grants.
+`660 root` when the user is outside the `root` group (ADR 020). Enable
+preflight enforces that premise (`android_lock.account_findings`): it
+refuses, before any snapshot, if another login-capable user exists, any
+non-root account is in the `root` group, another account is in
+`sudo`/`admin`/`wheel`, or a uid-0 alias exists. Not screened:
+setgid-root and file-capability binaries — accepted residual (ADR 020);
+revisit if one appears or a replug/reboot re-grants.
 
 `ark enable` (`android_lock.lock(user)`, root-only):
 
