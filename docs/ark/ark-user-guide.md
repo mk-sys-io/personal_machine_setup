@@ -277,6 +277,11 @@ hook never takes `ark.lock`; `ark abort` holds it. **`ark abort` has no `--now`.
 `no_debugging_features`; ark's boundary is this host. Residual other-host /
 `adbkey` acceptance is out of scope.
 
+Direction: stat `600` alone is not proof of locked. The lock untags
+`uaccess` after systemd's adder, strips extended ACLs, and accepts clean
+`660 root` when the user is outside the `root` group (ADR 020). Revisit if
+the user joins `root` or a replug/reboot re-grants.
+
 `ark enable` (`android_lock.lock(user)`, root-only):
 
 - create `/etc/udev/rules.d/52-ark-android.rules` — mechanical transform of
@@ -285,15 +290,26 @@ hook never takes `ark.lock`; `ark abort` holds it. **`ark abort` has no `--now`.
   unknown packaged layout.
 - mask `/etc/udev/rules.d/51-android.rules` → `/dev/null` symlink (refuse
   foreign rule); packaged rule no longer applies.
-- `udevadm control --reload-rules` + `udevadm trigger
-  --subsystem-match=usb --action=change`.
-- `mdm-channel.service` (user unit) **stop + disable**; kill adb server.
-- verify locked: mask + file + current transform; no live `adb` device; no
-  named POSIX ACL on `/dev/bus/usb/*` adb nodes; no foreign rule.
+- create `<nn>-ark-android-lock.rules` (nn slotted live between the last
+  android uaccess adder and the seat-late grantor; fail-closed if no slot):
+  strips the `uaccess` tag systemd's `70-uaccess.rules` re-applies after
+  ark's copy, which would otherwise re-grant the seat user's ACL on every
+  replay/replug.
+- `udevadm control --reload-rules` + targeted
+  `udevadm trigger --action=add <phone syspath>` + `udevadm settle`
+  (the packaged rules skip `change` events outright; settle so the ACL
+  strip below cannot race the event still being processed).
+- `mdm-channel.service` (user unit) **stop + disable**; kill adb server;
+  strip any stale extended ACLs the old uaccess grant left on the node.
+- verify locked: mask + files + current transform + untag rule; adb nodes
+  root-only (aiming at `600 root`; clean `660 root` also accepted when the
+  user is not in the `root` group) with no extended ACL entries and no
+  `uaccess` in their current udev event tags; no `adb` server process for
+  the user; no foreign rule.
 - not immutable; runtime state.
 
 `ark disable` (`android_lock.unlock(user)`, root-only): remove **only** our
-mask + `52-ark-android.rules` (refuse foreign); reload; restart
+mask + `52-ark-android.rules` + untag rule (refuse foreign); reload; restart
 `mdm-channel.service` (`enable --now`); kill + restart adb server; verify
 packaged `51-android.rules`, unit active, node `660 plugdev` restored; fail
 closed. `android_lock.state()` → `locked` / `unlocked` / **`unknown`**
