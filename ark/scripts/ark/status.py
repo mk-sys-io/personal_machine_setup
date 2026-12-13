@@ -609,9 +609,9 @@ def cmd_status(args: argparse.Namespace) -> int:
         ns_detail = None
         ns_hint = str(e)
     else:
-        ns_ok = ns["namespace"] and ns["veth"] and ns["routing"]
+        ns_ok = ns["namespace"] and ns["veth"] and ns["routing"] and ns["dns"]
         ns_detail = [
-            f"namespace={ns['namespace']} veth={ns['veth']} routing={ns['routing']}"
+            f"namespace={ns['namespace']} veth={ns['veth']} routing={ns['routing']} dns={ns['dns']}"
         ]
         ns_hint = None
     if restricted:

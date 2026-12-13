@@ -33,6 +33,7 @@ NETNS_CLIENT = "{{ .Env.NETNS_CLIENT }}"
 NETNS_VETH_HOST = "{{ .Env.NETNS_VETH_HOST }}"
 NETNS_VETH_NS = "{{ .Env.NETNS_VETH_NS }}"
 DNS_PRIMARY = "{{ .Env.DNS_PRIMARY }}"
+DNS_TEST_DOMAIN = "{{ .Env.DNS_TEST_DOMAIN }}"
 KEEPALIVE_TIME = int("{{ .Env.NETNS_KEEPALIVE_TIME }}")
 KEEPALIVE_INTVL = int("{{ .Env.NETNS_KEEPALIVE_INTVL }}")
 KEEPALIVE_PROBES = int("{{ .Env.NETNS_KEEPALIVE_PROBES }}")
@@ -95,14 +96,16 @@ def stop() -> None:
 
 
 def status() -> dict:
-    """Check namespace, veth, routing. Returns status dict."""
+    """Check namespace, veth, routing, and in-ns DNS. Returns status dict."""
     ns_exists = NETNS_NAME in netns.listnetns()
     veth_exists = _veth_exists()
     routing_ok = _verify_routing_silent() if ns_exists else False
+    dns_ok = _probe_dns_silent() if ns_exists and routing_ok else False
     return {
         "namespace": ns_exists,
         "veth": veth_exists,
         "routing": routing_ok,
+        "dns": dns_ok,
         "name": NETNS_NAME,
     }
 
@@ -502,6 +505,24 @@ def _verify_routing_silent() -> bool:
         _verify_routing()
         return True
     except (NamespaceError, OSError):
+        return False
+
+
+def _probe_dns_silent() -> bool:
+    """Resolve DNS_TEST_DOMAIN from inside the namespace (getent via the
+    per-netns resolv.conf). Route-exists (_verify_routing) cannot detect a
+    dead upstream path, which is exactly the wrapped-app EAI_AGAIN failure.
+    The 15s budget covers the resolv.conf options (timeout:2 attempts:3
+    rotate over two nameservers) with margin."""
+    try:
+        r = subprocess.run(
+            ["ip", "netns", "exec", NETNS_NAME, "getent", "hosts", DNS_TEST_DOMAIN],
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        return r.returncode == 0
+    except (subprocess.SubprocessError, OSError):
         return False
 
 
