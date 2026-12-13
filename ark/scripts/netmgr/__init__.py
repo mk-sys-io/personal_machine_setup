@@ -17,7 +17,7 @@ from typing import Annotated
 import typer
 from ark.lock import MutationLocked, held
 
-from . import allowlist, firewall, guards, namespace, system, wrappers
+from . import allowlist, firewall, guards, namespace, probe, system, wrappers
 from . import health as health_mod
 from .dns import configure as configure_dns
 from .firewall import apply as apply_firewall
@@ -643,6 +643,34 @@ def ns_status() -> None:
     Example: netmgr namespace status
     """
     typer.echo(json.dumps(namespace.status(), indent=2))
+
+
+@ns_app.command("probe")
+def ns_probe(
+    reason: Annotated[
+        str,
+        typer.Option(
+            "--reason",
+            help="Trigger label recorded in the bundle header (timer/manual)",
+        ),
+    ] = "manual",
+    force_bundle: Annotated[
+        bool,
+        typer.Option(
+            "--force-bundle",
+            help="Write an incident bundle regardless of the probe verdict",
+        ),
+    ] = False,
+) -> None:
+    """Probe in-ns DNS; capture an evidence bundle on confirmed failure.
+
+    Temporary instrumentation — review by 2027-06-13 (backlog 021).
+    Exit 0 when the probe ran (incident or not); 1 only on malfunction.
+
+    Example: sudo netmgr namespace probe --force-bundle
+    """
+    guards.require_root()
+    raise typer.Exit(probe.main(reason=reason, force_bundle=force_bundle))
 
 
 @ns_app.command(

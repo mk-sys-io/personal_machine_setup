@@ -1,0 +1,12 @@
+[Unit]
+Description=Run the temporary in-ns DNS incident logger every 5 min (review by 2027-06-13, backlog 021)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+RandomizedDelaySec=30s
+Persistent=true
+Unit=ark-netns-probe.service
+
+[Install]
+WantedBy=timers.target

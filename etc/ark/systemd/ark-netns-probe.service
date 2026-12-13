@@ -1,0 +1,11 @@
+[Unit]
+Description=Temporary in-ns DNS incident logger (log-only; review by 2027-06-13, backlog 021)
+Documentation=https://github.com/anomalyco/linux_setup
+After=internet-netns.service
+
+[Service]
+Type=oneshot
+RuntimeDirectory=ark-netns-probe
+RuntimeDirectoryMode=0755
+ExecStart=python3 {{ .Env.ARK_DATA_PATH }}/scripts/netmgr.py namespace probe --reason timer
+TimeoutStartSec=180

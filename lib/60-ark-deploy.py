@@ -243,7 +243,24 @@ def deploy_systemd() -> bool:
         REPO_ROOT / "etc/ark/systemd/nftables.service.d/override.conf",
         "/etc/systemd/system/nftables.service.d/override.conf",
     )
-    log_ok("internet-netns.service + nftables override deployed")
+    # Temporary in-ns DNS incident logger (backlog 021, review by 2027-06-13):
+    # log-only instrumentation, no auto-repair. Enable is idempotent and
+    # warn-only so a timer hiccup never fails the deploy.
+    changed |= deploy_file(
+        REPO_ROOT / "etc/ark/systemd/ark-netns-probe.service",
+        "/etc/systemd/system/ark-netns-probe.service",
+    )
+    changed |= deploy_file(
+        REPO_ROOT / "etc/ark/systemd/ark-netns-probe.timer",
+        "/etc/systemd/system/ark-netns-probe.timer",
+    )
+    rc, _ = run_priv("systemctl", "daemon-reload")
+    if rc != 0:
+        log_warn("systemctl daemon-reload failed — probe timer may be stale")
+    rc, _ = run_priv("systemctl", "enable", "--now", "ark-netns-probe.timer")
+    if rc != 0:
+        log_warn("could not enable ark-netns-probe.timer")
+    log_ok("internet-netns.service + nftables override + netns probe deployed")
     return changed
 
 

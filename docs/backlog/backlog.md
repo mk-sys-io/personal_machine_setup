@@ -224,3 +224,13 @@ Tombstones stay one line. If a drop reason trips the ADR gate
 - task: Evaluate `markdownlint-cli2` against the `rumdl` Zed extension (table/list/heading/fence coverage, fixer quality, speed, Zed integration), then decide whether `.md` joins the hook and whether Biome's force-ignore on `*.md` gets relaxed.
 - trigger: markdown breakage recurs in a shipped doc, or a Biome release promotes the markdown rules out of nursery into `recommended`.
 - notes: Ownership today is Prettier only (`docs/typescript-tooling.md`); Biome force-ignores `*.md` via the shared policy in `dev/biome/shared.json`. Measured noise baseline: 103 untagged fences across 19 tracked md files, nearly all command output — `useFencedCodeLanguage` alone would be pure churn, which is why the decision is a linter choice, not a rule flip.
+
+## 021 netns-dns-incident-probe
+
+- status: active-instrumentation · temporary, log-only (see notes)
+- created: 2026-12-13 · review-by: 2027-06-13
+- urgency: soon · effort: S
+- problem: Wrapped apps (only `opencode` granted so far) intermittently fail with `getaddrinfo EAI_AGAIN opencode.ai` after long idle/suspend. Relaunch does not help; reboot does. Capturing the network-stack state at episode time required manual commands at exactly the wrong moment, so the stale state (veth carrier? route/neigh? NAT/conntrack? WiFi?) was never observed.
+- task: `ark-netns-probe` systemd timer (5 min, `Persistent=true` so suspend-missed runs fire on resume) runs `netmgr namespace probe`: edge-triggered, confirmed-failure-only evidence bundles in `/opt/ark/logs/incidents/` plus journal summaries. Log-only v1 — no auto-repair until a bundle identifies the stale state. Runbook: `docs/recovery/netns-dns-eai-again.md`.
+- trigger: review at `review-by` **or** at the first captured incident, whichever is sooner. Review decides: extend another cycle, promote to permanent health monitoring, add a repair stage, or retire.
+- notes: The timer/prober/bundles are temporary instrumentation; the `dns=` check inside `ark status` may stay permanently as ordinary health reporting. **No-hit rule:** zero confirmed incidents by `review-by` (with the hardened per-netns resolv.conf deployed throughout) makes retirement the default candidate — absence of evidence over a full cycle is itself the finding. If an incident is captured and its cause fixed, retire after one confirmation cycle. The probe self-warns in the journal once per boot after `review-by` so a long quiet period cannot silently extend this forever. Retirement procedure lives in the runbook.
