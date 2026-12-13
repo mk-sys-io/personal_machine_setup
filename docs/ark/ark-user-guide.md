@@ -83,8 +83,12 @@ Ordered pipeline (`ark/scripts/ark/enable.py`):
 14. **Reboot** — `reboot_with_countdown(force=True)`.
 
 **If anything after the gate arms (step 5) fails, the gate stays armed** —
-run `ark abort`. No keepalive. A 10 s reboot countdown (stderr) is **never
-cancellable**; callers have already completed mutations and closed the gate.
+run `ark abort`. No keepalive. The 10 s reboot countdown (stderr) ignores
+terminal signals (Ctrl-C, Ctrl-\, Ctrl-Z, closing the window); callers have
+already completed mutations and closed the gate. Still possible: root
+`SIGKILL`/`SIGSTOP`; shutdown/reboot from the power button or another
+session — note a power-off begun in this window may instead reboot when the
+countdown ends; Alt-SysRq-O/B; suspend (delays until wake); pulling the power.
 
 After the reboot, run `sudo ark status` to confirm the transition landed
 (focused mode, sudo removed, DNS drop rules active).
@@ -129,7 +133,7 @@ Ordered pipeline (`ark/scripts/ark/disable.py`):
     write/readback failure roll network + mode back to `focused`.
 12. `capture_package_baseline`.
 13. **Close gate** — `close_gate("disable-ok", …)`.
-14. **Reboot** — `reboot_with_countdown()` (never cancellable;
+14. **Reboot** — `reboot_with_countdown()` (terminal signals ignored;
     `systemctl reboot`).
 
 After the reboot, run `sudo ark status` to confirm sudo is restored and the
@@ -635,7 +639,8 @@ mutators (`require_root`); `stats`, `allowlist list` / `allowlist search`,
 - `ark logs` prints log contents to stdout; diagnostics stderr.
 - `netmgr namespace exec` / `inet` app output passthrough; app stderr
   passthrough; netmgr's own diagnostics stderr.
-- countdown (`Rebooting in N seconds…`, `N…`) stderr; **never cancellable**.
+- countdown (`Rebooting in N seconds…`, `N…`) stderr; terminal signals
+  ignored (see residual list under `ark enable`).
 
 ### JSON output
 

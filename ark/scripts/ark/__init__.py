@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import ctypes
 import json
+import math
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -384,46 +386,98 @@ def reboot_with_countdown(delay: int = 10, *, force: bool = False) -> None:
         (``ark enable`` removes the user from the sudo group before rebooting,
         making ``systemctl reboot`` fail on polkit authorization).
 
-    The countdown is never cancellable.  Every caller has already completed
-    its mutations (state writes, credential ops, network lockdown) before
-    reaching this point — cancelling the reboot would leave the system in a
-    half-applied state that is worse than rebooting.
+    Terminal signals are ignored for the countdown so Ctrl-C, Ctrl-\\,
+    Ctrl-Z, or closing the terminal cannot cancel it: catchable terminating
+    signals are set to SIG_IGN (overriding the cask SIGTERM handler and
+    main's SIGPIPE default for this window), prints are guarded against a
+    closed terminal (EIO), and the deadline runs on CLOCK_BOOTTIME so
+    stopped/suspended time still counts.  This is not absolute: SIGKILL and
+    SIGSTOP cannot be caught, and kernel/power actions (manual shutdown or
+    reboot, SysRq, power loss) bypass user space entirely — see the ark
+    user guide for the short residual list.  Every caller has already
+    completed its mutations (state writes, credential ops, network lockdown)
+    before reaching this point.
     """
-    print(file=sys.stderr)
-    print(f"Rebooting in {delay} seconds — not cancellable.", file=sys.stderr)
-    for remaining in range(delay, 0, -1):
-        print(f"  {remaining}...", end="\r", flush=True, file=sys.stderr)
-        time.sleep(1)
-    print(file=sys.stderr)
+    ignored = (
+        signal.SIGINT,
+        signal.SIGTERM,
+        signal.SIGHUP,
+        signal.SIGQUIT,
+        signal.SIGTSTP,
+        signal.SIGTTIN,
+        signal.SIGTTOU,
+        signal.SIGPIPE,
+        signal.SIGUSR1,
+        signal.SIGUSR2,
+        signal.SIGALRM,
+        signal.SIGVTALRM,
+        signal.SIGPROF,
+    )
+    previous = {sig: signal.getsignal(sig) for sig in ignored}
+    for sig in ignored:
+        signal.signal(sig, signal.SIG_IGN)
 
-    # Persist brightness so systemd-backlight restores the correct level on
-    # next boot.  Belt-and-suspenders: systemctl reboot also triggers
-    # systemd-backlight save via ExecStop, but the raw syscall path (force)
-    # bypasses it entirely — saving here covers both paths.
-    subprocess.run(["brightnessctl", "save"], check=False, capture_output=True)
-
-    # Flush page cache — raw reboot(2) bypasses systemd's shutdown sync, so
-    # any unflushed write is lost on reboot.
-    subprocess.run(["sync"], check=False)
-
-    if force:
-        # Raw reboot(2) syscall — no sudo required, works when systemd is
-        # unresponsive or when the caller has dropped privileges.
+    def say(text: str = "", *, end: str = "\n") -> None:
+        # A closed terminal raises OSError (EIO) on write; the countdown
+        # must survive it — the reboot syscall does not need the terminal.
         try:
-            ctypes.CDLL(None).reboot(0x01234567)  # RB_AUTOBOOT
-        except OSError as e:
-            opslog.error(f"reboot syscall failed ({e})")
-            opslog.error("Please reboot manually")
-            sys.exit(1)
-    else:
-        # Normal systemd shutdown — runs ExecStop hooks (including
-        # systemd-backlight save) and waits for services to stop cleanly.
-        try:
-            subprocess.run(["systemctl", "reboot"], check=True)
-        except (subprocess.SubprocessError, OSError) as e:
-            opslog.error(f"systemctl reboot failed ({e})")
-            opslog.error("Please reboot manually")
-            sys.exit(1)
+            print(text, end=end, flush=True, file=sys.stderr)
+        except (OSError, ValueError):
+            pass
+
+    try:
+        # CLOCK_BOOTTIME counts suspended time (unlike CLOCK_MONOTONIC), so
+        # SIGSTOP/suspend does not extend the delay beyond this deadline.
+        clock = getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC)
+        deadline = time.clock_gettime(clock) + delay
+        say()
+        say(f"Rebooting in {delay} seconds — terminal signals ignored.")
+        while True:
+            remaining = deadline - time.clock_gettime(clock)
+            if remaining <= 0:
+                break
+            say(f"  {math.ceil(remaining)}...", end="\r")
+            time.sleep(min(1.0, remaining))
+        say()
+
+        # Persist brightness so systemd-backlight restores the correct level
+        # on next boot.  Belt-and-suspenders: systemctl reboot also triggers
+        # systemd-backlight save via ExecStop, but the raw syscall path
+        # (force) bypasses it entirely — saving here covers both paths.
+        # Second: sync flushes the page cache — raw reboot(2) bypasses
+        # systemd's shutdown sync, so any unflushed write would be lost.
+        # A missing binary must not abort the reboot: warn and continue.
+        for argv, capture in (
+            (["brightnessctl", "save"], True),
+            (["sync"], False),
+        ):
+            try:
+                subprocess.run(argv, check=False, capture_output=capture)
+            except OSError as e:
+                opslog.warn(f"could not run {argv[0]}: {e}")
+
+        if force:
+            # Raw reboot(2) syscall — no sudo required, works when systemd
+            # is unresponsive or when the caller has dropped privileges.
+            try:
+                ctypes.CDLL(None).reboot(0x01234567)  # RB_AUTOBOOT
+            except OSError as e:
+                opslog.error(f"reboot syscall failed ({e})")
+                opslog.error("Please reboot manually")
+                sys.exit(1)
+        else:
+            # Normal systemd shutdown — runs ExecStop hooks (including
+            # systemd-backlight save) and waits for services to stop cleanly.
+            try:
+                subprocess.run(["systemctl", "reboot"], check=True)
+            except (subprocess.SubprocessError, OSError) as e:
+                opslog.error(f"systemctl reboot failed ({e})")
+                opslog.error("Please reboot manually")
+                sys.exit(1)
+    finally:
+        for sig, handler in previous.items():
+            if handler is not None:
+                signal.signal(sig, handler)
 
 
 LOG_COMMANDS: tuple[str, ...] = ("enable", "disable", "abort")
