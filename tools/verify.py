@@ -4,7 +4,8 @@
 Read-only acceptance check to run after reboot, before 40-restore
 (pre-restore gate; re-runnable): proves the state pre-reboot modules cannot
 (nvidia.ko binds at boot, ifupdown->NetworkManager migration persists, ark
-runtime vs files). Answers "is this system verified stable?" with one screen
+runtime vs files, mdm panel vs manual-pending state). Answers "is this
+system verified stable?" with one screen
 of sentences and a single exit code. Never converges, never trunk-wired.
 
 Usage:
@@ -28,6 +29,8 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -109,6 +112,12 @@ IWL_PCI = Path("/sys/bus/pci/devices/0000:00:14.3")
 IWL_GUARD_STATUS = Path("/run/iwlwifi-guard/status")
 BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")
 REBOOT_REQUIRED_PATH = Path("/run/reboot-required")
+MDM_UNITS = ("tomcat10", "postgresql")
+# Default scripts dir from lib/63's answer sheet; its presence means the
+# manual Headwind installer has run at least once on this machine.
+MDM_MANUAL_MARKER = Path("/opt/hmdm")
+MDM_PANEL_URL = "http://127.0.0.1:8080/"
+MDM_PANEL_MARKER = "MDM web panel"
 
 
 def check_latch() -> Result:
@@ -291,6 +300,104 @@ def check_ark() -> Result:
     return Result(OK, "Ark: status ok")
 
 
+def check_mdm() -> Result:
+    """MDM runtime vs manual-pending state, capped at WARN.
+
+    lib/63 stages prerequisites automatically, but the Headwind panel
+    install itself is a documented manual step (hmdm_install.sh per the
+    answer sheet; 63 returns PARTIAL until the operator runs it and
+    re-runs 63). A reboot can fall between those phases, so this check
+    must never FAIL on "manual step not done yet" — crashed units
+    already FAIL via check_units --failed. DB/admin state, HTTPS/cert
+    state, and phone-channel state are deliberately not probed here
+    (63/64/67 --verify territory; each is a false-FAIL source at this
+    gate). Every ambiguity degrades to WARN/SKIP, never FAIL.
+    """
+    if is_vm():
+        return Result(SKIP, "MDM: in VM — not applicable")
+    systemctl = shutil.which("systemctl")
+    if not systemctl:
+        return Result(SKIP, "MDM: systemctl absent — cannot probe")
+
+    def probe(cmd: list[str]) -> subprocess.CompletedProcess[str] | None:
+        try:
+            return run(cmd, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    def unit_loaded(unit: str) -> bool:
+        res = probe([systemctl, "show", "-p", "LoadState", "--value", unit])
+        return res is not None and res.stdout.strip() == "loaded"
+
+    absent_units = [u for u in MDM_UNITS if not unit_loaded(u)]
+    if absent_units:
+        return Result(
+            SKIP,
+            f"MDM: unit(s) absent ({', '.join(absent_units)}) — not attempted",
+        )
+
+    def unit_state(unit: str) -> str:
+        res = probe([systemctl, "is-active", unit])
+        return res.stdout.strip() if res is not None else ""
+
+    def panel_serves() -> bool:
+        try:
+            with urllib.request.urlopen(MDM_PANEL_URL, timeout=5) as resp:
+                if resp.getcode() not in (200, 302):
+                    return False
+                body = resp.read(65536).decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001 — any probe failure means "not serving"
+            return False
+        return MDM_PANEL_MARKER in body
+
+    home = Path.home()
+    attempted = (home / ".config" / "mdm" / "secrets.env").is_file() or (
+        home / ".cache" / "mdm" / "hmdm-install" / "hmdm_install.sh"
+    ).is_file()
+    manual_done = MDM_MANUAL_MARKER.is_dir()
+    if not attempted and not manual_done:
+        return Result(SKIP, "MDM: not attempted (no lib/63 markers)")
+
+    serves = panel_serves()
+    states = [unit_state(u) for u in MDM_UNITS]
+    if serves and all(s == "active" for s in states):
+        return Result(OK, "MDM: panel serving, tomcat10 + postgresql active")
+    if not manual_done:
+        return Result(
+            WARN,
+            "MDM: manual install pending — fix: python3 lib/63-mdm-server.py "
+            "--answers, then run hmdm_install.sh per the answer sheet",
+        )
+    # Manual installer ran at some point. Give a still-starting service a
+    # bounded chance to come up (tomcat is slow to start at early boot)
+    # before reporting the install incomplete/stopped.
+    for _ in range(30):
+        if not any(s in ("activating", "deactivating") for s in states):
+            break
+        time.sleep(1)
+        states = [unit_state(u) for u in MDM_UNITS]
+    serves = panel_serves()
+    if serves and all(s == "active" for s in states):
+        return Result(OK, "MDM: panel serving, tomcat10 + postgresql active")
+    if serves:
+        inactive = [u for u, s in zip(MDM_UNITS, states, strict=True) if s != "active"]
+        return Result(
+            WARN,
+            "MDM: panel serving but unit(s) not active: " + ", ".join(inactive),
+            "fix: check systemctl status tomcat10 postgresql",
+        )
+    return Result(
+        WARN,
+        "MDM: panel not serving — fix: check systemctl status tomcat10 "
+        "postgresql; if the manual install is incomplete, re-run "
+        "python3 lib/63-mdm-server.py --answers",
+        "unit states: "
+        + ", ".join(
+            f"{u}={s or 'unknown'}" for u, s in zip(MDM_UNITS, states, strict=True)
+        ),
+    )
+
+
 def check_deploys() -> Result:
     """make dotfiles/dev/tools outputs (the deploy loops skip silently)."""
     home = Path.home()
@@ -435,6 +542,7 @@ CHECKS = [
     ("wifi", check_wifi),
     ("nvidia", check_nvidia),
     ("ark", check_ark),
+    ("mdm", check_mdm),
     ("deploys", check_deploys),
     ("units", check_units),
     ("security", check_security),
