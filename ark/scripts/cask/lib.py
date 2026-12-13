@@ -126,7 +126,7 @@ def gate_cred_file(
 
 
 def clear_browser_data() -> None:
-    opslog.set_step("Clearing browser cache, cookies, history")
+    opslog.set_step("Clearing browser cache and history")
 
     for name, browser in BROWSERS.items():
         cache_base = os.path.join(HOME_DIR, str(browser["cache_dir"]))
@@ -367,7 +367,7 @@ def trace_inventory() -> list[Path]:
 
     Mirrors `clear_browser_data` and `wipe_history` using the same
     constants (BROWSERS registry / `cleanup_files`, SHELL_HISTORY_FILES,
-    HOME_DIR): browser cache dirs, per-profile cleanup files, and shell
+    HOME_DIR): browser cache dirs, per-profile history files, and shell
     history files. Returns sorted unique existing paths.
     """
     paths: set[Path] = set()
@@ -393,7 +393,7 @@ def trace_inventory() -> list[Path]:
 
 
 def wipe_user_traces() -> None:
-    """Best-effort clipboard, shell-history, and browser-data cleanup.
+    """Best-effort clipboard, shell-history, and browser cache/history cleanup.
 
     Deferred out of cask_credentials_file so a crash before this step leaves
     the machine unrestricted with sudo present. Never raises: the helpers log

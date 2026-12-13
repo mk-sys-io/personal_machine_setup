@@ -72,7 +72,10 @@ Ordered pipeline (`ark/scripts/ark/enable.py`):
    `netmgr.policies.deploy()` (policy templates + managed bookmarks).
 10. **ADB host lock + user-trace cleanup** — `android_lock.lock(user)`;
     then `lib.wipe_user_traces()` (clipboard, shell history, browser
-    cache/cookies/history) — warn-only, running after the ADB lock.
+    cache + browsing history; cookies and saved logins retained) —
+    warn-only, running after the ADB lock. Only the cache dirs and
+    `History`/`History-journal` are deleted; `Cookies` and `Login Data`
+    are retained so sessions and saved passwords survive enable.
 11. **Mode write** — `mode.write("focused")` + readback verify.
 12. **Sudo removal** — `deluser_sudo()`.
 13. **Close gate** — `close_gate("enable-ok", snapshot_id)`

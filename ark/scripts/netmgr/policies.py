@@ -21,8 +21,9 @@ ARK_DATA = "{{ .Env.ARK_DATA_PATH }}"
 # `cask.lib.wipe_user_traces`; `profile_glob` is the profile subdir pattern
 # (Chromium uses a fixed "Default").
 # `cleanup_files` are the per-profile data files `wipe_user_traces` removes
-# (cache dir is wiped wholesale; these are the cookies/history/login files
-# inside each profile).
+# (cache dir is wiped wholesale; only the history files are listed —
+# cookies and login data are retained so sessions and saved
+# passwords survive enable).
 
 
 def _chromium_browser(
@@ -44,12 +45,8 @@ def _chromium_browser(
         "cache_dir": cache_dir,
         "profile_glob": "Default",
         "cleanup_files": [
-            "Cookies",
-            "Cookies-journal",
             "History",
             "History-journal",
-            "Login Data",
-            "Login Data-journal",
         ],
     }
 

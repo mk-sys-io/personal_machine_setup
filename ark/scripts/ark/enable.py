@@ -865,7 +865,7 @@ def _run_enable(plan: EnablePlan) -> None:
     print("    - Deploy bookmarks", file=sys.stderr)
     print("    - Lock host-side ADB access", file=sys.stderr)
     print(
-        "    - [irreversible] Wipe clipboard, shell history, and browser data",
+        "    - [irreversible] Wipe clipboard, shell history, browser cache and browsing history",
         file=sys.stderr,
     )
     print("    - Write focused mode", file=sys.stderr)
