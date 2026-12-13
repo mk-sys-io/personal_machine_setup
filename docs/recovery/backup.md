@@ -113,7 +113,6 @@ python3 lib/40-backup.py --preview-only   # history: latest snapshot + +N -M ver
 python3 lib/40-backup.py --dry-run        # future: what the next backup ships (excludes applied), no snapshot
 python3 lib/40-backup.py --yes            # livedata backup (fast-forward; prompts only on removals)
 python3 lib/40-backup.py --yes --cleanup  # + per-tag forget --prune after backup
-backup-preview                            # thin PATH wrapper: --preview-only --yes (via make dev loop)
 ```
 
 | Flag | Meaning |
