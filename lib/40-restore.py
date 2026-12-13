@@ -178,8 +178,23 @@ def check_preconditions(allow_pending_reboot: bool = False) -> list[str]:
     except (OSError, FileNotFoundError) as exc:
         failures.append(f"excludes file bad: {exc} — re-run ./install.py (phase 40-B)")
     # Reboot pending is fail-stop unless the operator owns the risk.
+    # The install marker carries the writing boot's boot_id: a marker from
+    # a previous boot means the reboot already happened (stale, ignores);
+    # unreadable/empty fails closed. Mirrors tools/verify.py check_latch.
     latch = Path.home() / ".config" / "install" / ".install-need-reboot"
-    if latch.is_file() or Path("/run/reboot-required").is_file():
+    reboot_pending = Path("/run/reboot-required").is_file()
+    if latch.is_file() and not reboot_pending:
+        try:
+            saved = latch.read_text(errors="replace").strip()
+            current = (
+                Path("/proc/sys/kernel/random/boot_id")
+                .read_text(errors="replace")
+                .strip()
+            )
+        except OSError:
+            saved, current = "", ""
+        reboot_pending = not saved or not current or saved == current
+    if reboot_pending:
         if allow_pending_reboot:
             warn(
                 "--allow-pending-reboot: reboot pending, operator owns the risk (logged)"

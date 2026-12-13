@@ -107,29 +107,60 @@ MODPARAMS = (
 )
 IWL_PCI = Path("/sys/bus/pci/devices/0000:00:14.3")
 IWL_GUARD_STATUS = Path("/run/iwlwifi-guard/status")
+BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")
+REBOOT_REQUIRED_PATH = Path("/run/reboot-required")
 
 
 def check_latch() -> Result:
-    """No pending reboot — every other check is void until reboot clears it."""
-    home = Path.home()
-    markers = [
-        home / ".config" / "install" / ".install-need-reboot",
-        Path("/run/reboot-required"),
-    ]
-    pending = [m for m in markers if m.is_file()]
-    if not pending:
+    """No pending reboot — every other check is void until reboot clears it.
+
+    The install marker carries the boot_id of the boot that wrote it
+    (lib/helpers/common.sh needs_reboot); a marker from a previous boot
+    means the reboot already happened and must not block forever.
+    Unreadable/empty content fails closed: never guess "already rebooted".
+    Stale markers are reported, never deleted (verify never converges).
+    """
+    marker = Path.home() / ".config" / "install" / ".install-need-reboot"
+    if REBOOT_REQUIRED_PATH.is_file():
+        return Result(FAIL, "Latch: reboot pending (reboot-required) — fix: reboot")
+    if not marker.is_file():
         return Result(OK, "Latch: no reboot pending")
-    names = " + ".join(m.name for m in pending)
-    return Result(FAIL, f"Latch: reboot pending ({names}) — fix: reboot")
+    try:
+        saved = marker.read_text(errors="replace").strip()
+        current = BOOT_ID_PATH.read_text(errors="replace").strip()
+    except OSError:
+        saved, current = "", ""
+    if saved and current and saved != current:
+        return Result(
+            OK,
+            "Latch: no reboot pending",
+            f"stale marker from a previous boot ignored: {marker}",
+        )
+    if not saved or not current:
+        return Result(
+            FAIL,
+            f"Latch: cannot read reboot marker — fix: check {marker}",
+        )
+    return Result(FAIL, "Latch: reboot pending (.install-need-reboot) — fix: reboot")
 
 
 def check_net() -> Result:
     """DNS + TCP 443 reachability (post-reboot; ark DNS/nft can break it)."""
-    if (
-        shutil.which("getent")
-        and run(["getent", "hosts", "deb.debian.org"], timeout=10).returncode != 0
-    ):
-        return Result(FAIL, "Net: DNS resolution failed — fix: check network / ark DNS")
+    # 20s subprocess budget: glibc's worst case is 2x5s per nameserver, so a
+    # 10s budget guarantees a timeout FAIL on one dropped-packet retry (same
+    # zero-slack class root-caused in ark guards). Name the DNS failure here
+    # instead of letting main()'s generic probe-error sentence mask it.
+    if shutil.which("getent"):
+        try:
+            dns_rc = run(["getent", "hosts", "deb.debian.org"], timeout=20).returncode
+        except subprocess.TimeoutExpired:
+            return Result(
+                FAIL, "Net: DNS resolution failed — fix: check network / ark DNS"
+            )
+        if dns_rc != 0:
+            return Result(
+                FAIL, "Net: DNS resolution failed — fix: check network / ark DNS"
+            )
     try:
         with socket.create_connection(("deb.debian.org", 443), timeout=5):
             pass
@@ -230,10 +261,33 @@ def check_ark() -> Result:
             "Ark: status --json unparseable — fix: sudo ark status",
             sanitize(probe.stdout[:200]),
         )
-    summary = data.get("summary", {})
-    fails = summary.get("fail", 0)
-    if fails or data.get("ok") is False:
-        return Result(FAIL, f"Ark: status reports {fails} fail — fix: sudo ark status")
+    if not isinstance(data, dict):
+        return Result(
+            FAIL,
+            "Ark: status --json schema unexpected — fix: sudo ark status",
+            sanitize(probe.stdout[:200]),
+        )
+    summary = data.get("summary")
+    fail_count = summary.get("fail") if isinstance(summary, dict) else None
+    if not isinstance(fail_count, int) or isinstance(fail_count, bool):
+        return Result(
+            FAIL,
+            "Ark: status --json schema unexpected — fix: sudo ark status",
+            sanitize(probe.stdout[:200]),
+        )
+    warn_raw = summary.get("warn", 0) if isinstance(summary, dict) else 0
+    warns = (
+        warn_raw if isinstance(warn_raw, int) and not isinstance(warn_raw, bool) else 0
+    )
+    if fail_count or data.get("ok") is False:
+        return Result(
+            FAIL, f"Ark: status reports {fail_count} fail — fix: sudo ark status"
+        )
+    if warns:
+        return Result(
+            WARN,
+            f"Ark: status reports {warns} warn, {fail_count} fail — fix: sudo ark status",
+        )
     return Result(OK, "Ark: status ok")
 
 
@@ -262,11 +316,22 @@ def check_units() -> Result:
         return Result(SKIP, "Units: systemctl absent — cannot probe")
     failed: list[str] = []
     for scope, label in (([], ""), (["--user"], " (user)")):
-        probe = run(
-            [systemctl, *scope, "--failed", "--no-legend", "--plain"], timeout=10
-        )
+        try:
+            probe = run(
+                [systemctl, *scope, "--failed", "--no-legend", "--plain"], timeout=10
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return Result(
+                FAIL,
+                f"Units: systemctl{label} probe failed — fix: systemctl status",
+                sanitize(str(exc)),
+            )
         if probe.returncode != 0 and not probe.stdout.strip():
-            continue
+            return Result(
+                FAIL,
+                f"Units: systemctl{label} probe failed — fix: systemctl status",
+                sanitize(probe.stderr),
+            )
         for line in probe.stdout.splitlines():
             parts = line.split()
             if parts:
@@ -321,11 +386,15 @@ def check_hardware() -> Result:
         )
     bad = []
     for path, want in MODPARAMS:
+        # Absent/unreadable means the module did not load — never silently
+        # pass a check whose whole point is post-boot module state.
         if not path.is_file():
+            bad.append(f"{path.parent.parent.name}.{path.name}=absent")
             continue
         try:
             val = path.read_text(errors="replace").strip()
         except OSError:
+            bad.append(f"{path.parent.parent.name}.{path.name}=unreadable")
             continue
         if val != want:
             bad.append(f"{path.parent.parent.name}.{path.name}={val}")
