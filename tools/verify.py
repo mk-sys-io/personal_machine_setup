@@ -5,11 +5,8 @@ Read-only acceptance check to run after reboot, before 40-restore
 (pre-restore gate; re-runnable): proves the state pre-reboot modules cannot
 (nvidia.ko binds at boot, ifupdown->NetworkManager migration persists, ark
 runtime vs files, mdm panel vs manual-pending state). Answers "is this
-system verified stable?" with one screen
-of sentences and a single exit code. Never converges, never trunk-wired.
-
-Usage:
-    verify [--only a,b] [--json] [--quiet] [--verbose] [--plain]
+system verified stable?" with one screen of sentences and a single exit
+code. Never converges, never trunk-wired.
 
 Exit codes:
     0  all checks OK, SKIP or WARN
@@ -26,9 +23,11 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
+import textwrap
 import time
 import urllib.request
 from dataclasses import dataclass
@@ -65,15 +64,34 @@ def sanitize(text: str) -> str:
 
 
 def format_line(res: Result) -> str:
+    # Wrap plain text first, then paint the status token, so colour never
+    # counts toward terminal width and colour-stripped output is identical.
+    width = max(20, shutil.get_terminal_size(fallback=(80, 24)).columns)
+    indent = " " * 7
+    wrapped = textwrap.wrap(
+        res.message,
+        width=width,
+        initial_indent=indent,
+        subsequent_indent=indent,
+        break_long_words=False,
+    ) or [indent]
     if _COLOR:
         color = COLORS.get(res.status, "")
         head = f"  {color}{res.status:<5}{RESET}"
     else:
         head = f"  {res.status:<5}"
-    line = f"{head}{res.message}"
+    lines = [head + wrapped[0][len(indent) :], *wrapped[1:]]
     if res.detail:
-        line += f"\n        {res.detail}"
-    return line
+        lines.extend(
+            textwrap.wrap(
+                res.detail,
+                width=width,
+                initial_indent=indent,
+                subsequent_indent=indent,
+                break_long_words=False,
+            )
+        )
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -560,8 +578,21 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="verify",
         description="Post-install health verifier (read-only).",
+        epilog=(
+            "examples:\n"
+            "  verify --only latch,net,ark\n"
+            "  verify --json\n"
+            "Never run as root (ADR-011); ark and audit probes use sudo -n\n"
+            "when available. --json takes precedence over --quiet/--verbose."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
     )
-    parser.add_argument("--only", metavar="a,b", help="run only these checks")
+    parser.add_argument(
+        "--only",
+        metavar="a,b",
+        help="run only these checks (default: all checks)",
+    )
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     parser.add_argument(
         "--quiet", action="store_true", help="no output; exit code only"
@@ -570,16 +601,26 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--verbose", action="store_true", help="show probe detail and scope"
     )
     parser.add_argument("--plain", action="store_true", help="disable color")
-    return parser.parse_args(argv[1:])
+    args = parser.parse_args(argv[1:])
+    if args.only:
+        wanted = [k.strip() for k in args.only.split(",") if k.strip()]
+        unknown = [k for k in wanted if k not in CHECK_KEYS]
+        if unknown:
+            parser.error(
+                f"unknown check(s): {', '.join(unknown)} "
+                f"(valid: {', '.join(CHECK_KEYS)})"
+            )
+    return args
 
 
 def main(argv: list[str]) -> int:
     global _COLOR
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     args = parse_args(argv)
 
     if os.geteuid() == 0:
         print(
-            "  ERROR: do not run verify as root (ADR-011) — it inspects the "
+            "  error: do not run verify as root (ADR-011) — it inspects the "
             "user environment. Run as your normal user.",
             file=sys.stderr,
         )
@@ -587,13 +628,7 @@ def main(argv: list[str]) -> int:
 
     selected = CHECK_KEYS
     if args.only:
-        wanted = [k.strip() for k in args.only.split(",") if k.strip()]
-        unknown = [k for k in wanted if k not in CHECK_KEYS]
-        if unknown:
-            print(f"error: unknown check(s): {', '.join(unknown)}", file=sys.stderr)
-            print(f"  valid: {', '.join(CHECK_KEYS)}", file=sys.stderr)
-            return 2
-        selected = wanted
+        selected = [k.strip() for k in args.only.split(",") if k.strip()]
 
     _COLOR = (
         sys.stdout.isatty()
@@ -603,16 +638,19 @@ def main(argv: list[str]) -> int:
     )
 
     results: list[tuple[str, Result]] = []
-    for name, fn in CHECKS:
-        if name not in selected:
-            continue
-        try:
-            res = fn()
-        except (OSError, subprocess.SubprocessError, ValueError) as exc:
-            res = Result(
-                FAIL, f"{name.capitalize()}: probe error — {sanitize(str(exc))}"
-            )
-        results.append((name, res))
+    try:
+        for name, fn in CHECKS:
+            if name not in selected:
+                continue
+            try:
+                res = fn()
+            except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                res = Result(
+                    FAIL, f"{name.capitalize()}: probe error — {sanitize(str(exc))}"
+                )
+            results.append((name, res))
+    except KeyboardInterrupt:
+        return 130
 
     passed = sum(1 for _, r in results if r.status == OK)
     warned = sum(1 for _, r in results if r.status == WARN)
@@ -644,9 +682,11 @@ def main(argv: list[str]) -> int:
             print(f"verify: {len(selected)} check(s): {', '.join(selected)}")
         for _, res in results:
             print(format_line(res))
-        print(
-            f"Summary: {passed} passed, {failed} failed, {skipped} skipped, {warned} warned"
+        summary_text = (
+            f"Summary: {passed} passed, {failed} failed, "
+            f"{skipped} skipped, {warned} warned"
         )
+        print(f"\033[1m{summary_text}{RESET}" if _COLOR else summary_text)
 
     return 1 if failed else 0
 
