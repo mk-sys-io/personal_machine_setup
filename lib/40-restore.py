@@ -40,6 +40,7 @@ Result trailer (decision 2):
 
 Stdlib only.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -103,7 +104,10 @@ def emit_result(status: str, changed: bool, message: str) -> None:
     it with stderr anyway, while the standalone operator gets the human
     diagnostics on stderr. `message` is a reason, never a secret.
     """
-    print("RESULT " + json.dumps({"status": status, "changed": changed, "message": message}))
+    print(
+        "RESULT "
+        + json.dumps({"status": status, "changed": changed, "message": message})
+    )
 
 
 def fail(msg: str) -> int:
@@ -134,18 +138,29 @@ def check_preconditions(allow_pending_reboot: bool = False) -> list[str]:
     """Verify-only, never converge. Each failure names the fix."""
     failures: list[str] = []
     if restic_binary() is None:
-        failures.append("restic binary missing — re-run ./install.py (phase 40-A ships restic)")
+        failures.append(
+            "restic binary missing — re-run ./install.py (phase 40-A ships restic)"
+        )
     # Skeleton target dirs exist (never auto-created here).
     home = real_home()
     for parent in (home / "Videos",):
         try:
             if not parent.is_dir():
-                failures.append(f"skeleton dir missing: {parent} — re-run ./install.py (phase 15)")
+                failures.append(
+                    f"skeleton dir missing: {parent} — re-run ./install.py (phase 15)"
+                )
         except OSError:
-            failures.append(f"skeleton dir unreadable: {parent} — re-run ./install.py (phase 15)")
+            failures.append(
+                f"skeleton dir unreadable: {parent} — re-run ./install.py (phase 15)"
+            )
     # Net alive (same probes as stage-0, minus apt).
     try:
-        dns = subprocess.run(["getent", "hosts", "deb.debian.org"], capture_output=True, timeout=10).returncode == 0
+        dns = (
+            subprocess.run(
+                ["getent", "hosts", "deb.debian.org"], capture_output=True, timeout=10
+            ).returncode
+            == 0
+        )
     except (OSError, subprocess.TimeoutExpired):
         dns = False
     try:
@@ -154,7 +169,9 @@ def check_preconditions(allow_pending_reboot: bool = False) -> list[str]:
     except OSError:
         tcp = False
     if not (dns and tcp):
-        failures.append("network unreachable (DNS+TCP probes failed) — fix WiFi/net, then re-run")
+        failures.append(
+            "network unreachable (DNS+TCP probes failed) — fix WiFi/net, then re-run"
+        )
     # Excludes file stats clean.
     try:
         stat_excludes()
@@ -164,9 +181,13 @@ def check_preconditions(allow_pending_reboot: bool = False) -> list[str]:
     latch = Path.home() / ".config" / "install" / ".install-need-reboot"
     if latch.is_file() or Path("/run/reboot-required").is_file():
         if allow_pending_reboot:
-            warn("--allow-pending-reboot: reboot pending, operator owns the risk (logged)")
+            warn(
+                "--allow-pending-reboot: reboot pending, operator owns the risk (logged)"
+            )
         else:
-            failures.append("reboot pending (latch or /run/reboot-required) — reboot and verify-stable first")
+            failures.append(
+                "reboot pending (latch or /run/reboot-required) — reboot and verify-stable first"
+            )
     return failures
 
 
@@ -206,9 +227,13 @@ def safety_snapshot(repo_env, tag: str | None) -> None:
         return  # blank iron: nothing to lose
     cmd = ["restic", *base_args(), "backup", "--tag", f"pre-restore-{ts}", *existing]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=repo_env)
+        r = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=600, env=repo_env
+        )
         if r.returncode != 0:
-            warn(f"safety snapshot failed (warn-and-continue): {(r.stderr or '').strip().splitlines() or ['rc!=0'][-1]}")
+            warn(
+                f"safety snapshot failed (warn-and-continue): {(r.stderr or '').strip().splitlines() or ['rc!=0'][-1]}"
+            )
     except (OSError, subprocess.TimeoutExpired) as exc:
         warn(f"safety snapshot failed (warn-and-continue): {exc}")
 
@@ -246,19 +271,35 @@ def staged_restore(repo_env, args: argparse.Namespace) -> int:
     success = False
     try:
         snap = args.snapshot or "latest"
-        cmd = ["restic", *base_args(), "restore", snap, "--target", str(staging), "--verify"]
+        cmd = [
+            "restic",
+            *base_args(),
+            "restore",
+            snap,
+            "--target",
+            str(staging),
+            "--verify",
+        ]
         if args.tag:
             cmd += ["--tag", args.tag]
         log(f"restoring snapshot '{snap}' to staging {staging}")
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, env=repo_env)
+        r = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=1800, env=repo_env
+        )
         if r.returncode != 0:
             code = classify_stderr(r.stderr or "")
             if code == 12:
-                return fail("wrong password during restore — see Bitwarden vault (40-E custody)")
+                return fail(
+                    "wrong password during restore — see Bitwarden vault (40-E custody)"
+                )
             tail = ((r.stderr or "").strip().splitlines() or ["restore failed"])[-1]
             return fail(f"restic restore failed: {tail}")
         # Preview = incoming file list.
-        incoming = sorted(p.relative_to(staging) for p in staging.rglob("*") if not p.is_symlink() or True)
+        incoming = sorted(
+            p.relative_to(staging)
+            for p in staging.rglob("*")
+            if not p.is_symlink() or True
+        )
         # Snapshots store absolute source paths (restic keeps the full
         # tree), so staging holds <home-without-slash>/... — map back to
         # home-relative or fail loud (a foreign home must never land in
@@ -277,7 +318,7 @@ def staged_restore(repo_env, args: argparse.Namespace) -> int:
             for prefix in prefixes:
                 if rel.parts[: len(prefix)] == prefix:
                     if len(rel.parts) > len(prefix):
-                        mapped.append((rel, Path(*rel.parts[len(prefix):])))
+                        mapped.append((rel, Path(*rel.parts[len(prefix) :])))
                     # exact home root itself: skipped, created as needed
                     hit = True
                     break
@@ -285,9 +326,15 @@ def staged_restore(repo_env, args: argparse.Namespace) -> int:
                     hit = True  # intermediate parent above home — skipped
                     break
             if not hit:
-                return fail(f"unmappable snapshot path (foreign home?): {rel} — refusing to land it under {home}")
+                return fail(
+                    f"unmappable snapshot path (foreign home?): {rel} — refusing to land it under {home}"
+                )
         incoming = mapped
-        incoming_files = [(s, h) for s, h in incoming if (staging / s).is_file() and not (staging / s).is_symlink()]
+        incoming_files = [
+            (s, h)
+            for s, h in incoming
+            if (staging / s).is_file() and not (staging / s).is_symlink()
+        ]
         log(f"preview: {len(incoming_files)} incoming files (first 50):")
         for _, h in incoming_files[:50]:
             print(f"  + {h}")
@@ -355,14 +402,39 @@ def staged_restore(repo_env, args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Standalone post-install.py restore (40-D D1)")
-    p.add_argument("--restore-password-file", default="", help="path to file holding the repo password")
-    p.add_argument("--password-command", default="", help="override password command (or set RESTIC_PASSWORD_COMMAND)")
-    p.add_argument("--allow-pending-reboot", action="store_true", help="proceed despite reboot latch (operator owns risk)")
-    p.add_argument("--snapshot", default="latest", help="snapshot ID or 'latest' (default)")
-    p.add_argument("--tag", default="", help="snapshot tag selector (restic --tag filter)")
-    p.add_argument("--overwrite", default="if-changed", choices=["if-changed"], help="additive move-in only")
-    p.add_argument("--preview-only", action="store_true", help="stage + preview, move nothing in")
+    p = argparse.ArgumentParser(
+        description="Standalone post-install.py restore (40-D D1)"
+    )
+    p.add_argument(
+        "--restore-password-file",
+        default="",
+        help="path to file holding the repo password",
+    )
+    p.add_argument(
+        "--password-command",
+        default="",
+        help="override password command (or set RESTIC_PASSWORD_COMMAND)",
+    )
+    p.add_argument(
+        "--allow-pending-reboot",
+        action="store_true",
+        help="proceed despite reboot latch (operator owns risk)",
+    )
+    p.add_argument(
+        "--snapshot", default="latest", help="snapshot ID or 'latest' (default)"
+    )
+    p.add_argument(
+        "--tag", default="", help="snapshot tag selector (restic --tag filter)"
+    )
+    p.add_argument(
+        "--overwrite",
+        default="if-changed",
+        choices=["if-changed"],
+        help="additive move-in only",
+    )
+    p.add_argument(
+        "--preview-only", action="store_true", help="stage + preview, move nothing in"
+    )
     return p
 
 
@@ -389,7 +461,9 @@ def main(argv: list[str] | None = None) -> int:
     if failures:
         for f in failures:
             print(f"40-restore: ERROR precondition: {f}", file=sys.stderr)
-        emit_result("FAIL", False, f"{len(failures)} precondition(s) failed: {failures[0]}")
+        emit_result(
+            "FAIL", False, f"{len(failures)} precondition(s) failed: {failures[0]}"
+        )
         return 1
 
     try:
@@ -431,16 +505,23 @@ def main(argv: list[str] | None = None) -> int:
             emit_result("FAIL", False, f"preflight 11=locked: {detail}")
             return 1
         if code == 12:
-            return fail(f"preflight 12=wrong-pw: {detail} — see Bitwarden vault (40-E custody)")
+            return fail(
+                f"preflight 12=wrong-pw: {detail} — see Bitwarden vault (40-E custody)"
+            )
 
         targets = target_paths()
         conflicts = blank_iron_gate(targets)
         if conflicts:
-            print("40-restore: ERROR blank-iron gate: populated targets refused (fail-stop):", file=sys.stderr)
+            print(
+                "40-restore: ERROR blank-iron gate: populated targets refused (fail-stop):",
+                file=sys.stderr,
+            )
             for c in conflicts:
                 print(f"  conflict: {c}", file=sys.stderr)
             listed = ", ".join(str(c) for c in conflicts)
-            emit_result("FAIL", False, f"blank-iron gate: populated targets refused: {listed}")
+            emit_result(
+                "FAIL", False, f"blank-iron gate: populated targets refused: {listed}"
+            )
             return 1
 
         safety_snapshot(repo_env.env, tag)
@@ -449,7 +530,11 @@ def main(argv: list[str] | None = None) -> int:
             return rc  # already trailered by fail() inside staged_restore
         log("done")
         if args.preview_only:
-            emit_result("OK", False, f"preview-only: {tag or 'livedata'} staged, nothing moved in")
+            emit_result(
+                "OK",
+                False,
+                f"preview-only: {tag or 'livedata'} staged, nothing moved in",
+            )
         else:
             emit_result("OK", True, f"restored {tag or 'livedata'} stream")
         return 0
