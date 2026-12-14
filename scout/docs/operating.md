@@ -310,6 +310,13 @@ upstream catalog metadata via descriptor-configured field paths. When a provider
 reports no value for either field, scout writes `null` rather than a guessed
 default; consumers (e.g. the Pi extension) supply their own fallbacks and
 decide whether to surface the value in display names.
+The OpenCode plugin (`dev/opencode/deploy/plugins/scout.ts`) groups the
+catalog by the segment before the first `/`: one provider per upstream
+(`scout-kilo`, `scout-openrouter`, …) bannered `Scout · Kilo` etc., with
+selectable refs `scout-<upstream>/<rid>`; the full catalog id
+(`<upstream>/<rid>`, as registered in LiteLLM) is sent as the model's
+`modelID`. Entries without a usable upstream segment fall back to a single
+`scout` provider (`Scout (free models)`) with full ids.
 No CHANGELOG.md.
 
 ## 6. Verification

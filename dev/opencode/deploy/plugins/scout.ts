@@ -11,19 +11,50 @@ const POLL_INTERVAL_MS = 30_000;
 
 interface ScoutEntry {
   readonly id: string;
+  readonly upstream: string;
+  readonly rid: string;
   readonly badge: string;
   readonly contextWindow?: number;
   readonly maxTokens?: number;
 }
 
-interface ScoutState {
-  readonly fingerprint: string;
+interface ScoutProvider {
   readonly info: ProviderInfo;
   readonly models: readonly ModelInfo[];
 }
 
+interface ScoutState {
+  readonly fingerprint: string;
+  readonly providers: readonly ScoutProvider[];
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+const UPSTREAM_DISPLAY_NAMES: Readonly<Record<string, string>> = {
+  kilo: "Kilo",
+  openrouter: "OpenRouter",
+};
+
+function upstreamDisplayName(upstream: string): string {
+  const known = UPSTREAM_DISPLAY_NAMES[upstream];
+  if (known !== undefined) return known;
+  return upstream.charAt(0).toUpperCase() + upstream.slice(1);
+}
+
+function isUpstreamSlug(value: string): boolean {
+  return /^[a-z0-9][a-z0-9_-]*$/i.test(value);
+}
+
+// Catalog ids are `<upstream>/<rid>` (scout.py registers `name/rid` in
+// LiteLLM); the rid itself may contain slashes, so split at the first one.
+// A missing or non-slug upstream segment yields "" (ungrouped fallback).
+function splitCatalogID(id: string): { readonly upstream: string; readonly rid: string } {
+  const slash = id.indexOf("/");
+  if (slash <= 0 || slash === id.length - 1) return { upstream: "", rid: id };
+  const upstream = id.slice(0, slash);
+  return { upstream: isUpstreamSlug(upstream) ? upstream : "", rid: id.slice(slash + 1) };
 }
 
 function parseScoutEntries(raw: string): ScoutEntry[] {
@@ -38,8 +69,11 @@ function parseScoutEntries(raw: string): ScoutEntry[] {
     const badge = item.badge;
     const contextWindow = item.contextWindow;
     const maxTokens = item.maxTokens;
+    const { upstream, rid } = splitCatalogID(id);
     entries.push({
       id,
+      upstream,
+      rid,
       badge: typeof badge === "string" ? badge : "",
       ...(typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0
         ? { contextWindow }
@@ -82,11 +116,17 @@ function toModel(entry: ScoutEntry, providerID: string): ModelInfo {
       ? ` [${formatTokenCount(entry.contextWindow)}]`
       : "";
 
-  const model = Model.Info.default(providerID, Model.ID.make(entry.id));
-  // OpenCode's picker is name-forward, so keep the full catalog id (incl.
-  // upstream provider) here; stripped labels would make kilo/ and
-  // openrouter/ variants of the same base model indistinguishable.
-  model.name = `${entry.id}${badgeLabel}${ctxLabel}`;
+  // The picker groups models under their provider's name, so grouped
+  // entries carry the upstream in the banner instead of the name: the
+  // catalog ID and display name drop the prefix (kilo/ and openrouter/
+  // variants of the same base model stay distinguishable by banner),
+  // while modelID keeps the full catalog id LiteLLM registered.
+  // Ungrouped entries (no upstream segment) keep the full id everywhere.
+  const grouped = entry.upstream.length > 0;
+  const catalogID = grouped ? entry.rid : entry.id;
+  const model = Model.Info.default(providerID, Model.ID.make(catalogID));
+  if (grouped) model.modelID = entry.id;
+  model.name = `${catalogID}${badgeLabel}${ctxLabel}`;
   model.enabled = true;
   model.capabilities = { tools: true, input: ["text"], output: ["text"] };
   model.cost = [{ input: 0, output: 0, cache: { read: 0, write: 0 } }];
@@ -118,7 +158,7 @@ function readLitellmKey(): string | undefined {
   return undefined;
 }
 
-function loadState(providerID: string): ScoutState {
+function loadState(): ScoutState {
   const apiKey = readLitellmKey();
   const raw = readCatalogRaw();
   let entries: ScoutEntry[] = [];
@@ -130,40 +170,57 @@ function loadState(providerID: string): ScoutState {
     }
   }
 
-  const info: ProviderInfo = {
-    ...Provider.Info.empty(providerID),
-    name: "Scout (free models)",
-    activation: "enabled",
-    package: "@opencode/ai/providers/openai-compatible",
-    settings: {
-      baseURL: BASE_URL,
-      ...(apiKey === undefined ? {} : { apiKey }),
-    },
-  };
+  // One OpenCode provider per upstream segment, so the picker banners
+  // models by upstream; entries without a usable segment share the
+  // legacy `scout` provider. First-seen group order is preserved.
+  const grouped = new Map<string, ScoutEntry[]>();
+  for (const entry of entries) {
+    const group = grouped.get(entry.upstream);
+    if (group === undefined) grouped.set(entry.upstream, [entry]);
+    else group.push(entry);
+  }
+
+  const providers: ScoutProvider[] = [];
+  for (const [upstream, groupEntries] of grouped) {
+    const groupedProvider = upstream.length > 0;
+    const groupProviderID = groupedProvider ? `${PROVIDER_ID}-${upstream}` : PROVIDER_ID;
+    const info: ProviderInfo = {
+      ...Provider.Info.empty(groupProviderID),
+      name: groupedProvider ? `Scout · ${upstreamDisplayName(upstream)}` : "Scout (free models)",
+      activation: "enabled",
+      package: "@opencode/ai/providers/openai-compatible",
+      settings: {
+        baseURL: BASE_URL,
+        ...(apiKey === undefined ? {} : { apiKey }),
+      },
+    };
+    providers.push({
+      info,
+      models: groupEntries.map((entry) => toModel(entry, groupProviderID)),
+    });
+  }
 
   return {
     fingerprint: `${apiKey ?? ""}\n${raw}`,
-    info,
-    models: entries.map((entry) => toModel(entry, providerID)),
+    providers,
   };
 }
 
 export default Plugin.define({
   id: "scout",
   async setup(ctx) {
-    const providerID = Provider.ID.make(PROVIDER_ID);
-    let state = loadState(providerID);
+    let state = loadState();
 
     // Initial catalog: registering during setup makes the models available
     // to the model picker immediately. The transform replays on every
     // reload, so it reads the captured `state` instead of re-reading files
     // inside the synchronous callback.
     await ctx.provider.transform((editor) => {
-      editor.add({ info: state.info, models: state.models });
+      for (const provider of state.providers) editor.add(provider);
     });
 
     const refresh = async (): Promise<void> => {
-      const next = loadState(providerID);
+      const next = loadState();
       if (next.fingerprint === state.fingerprint) return;
       state = next;
       await ctx.provider.reload();

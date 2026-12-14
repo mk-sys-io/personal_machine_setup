@@ -27,6 +27,9 @@ declare module "@opencode/plugin" {
 
 	export interface ModelInfo {
 		readonly id: string;
+		// ID sent to the provider's API; Model.Info.default sets it to `id`.
+		// Plugins may overwrite it to alias a friendlier catalog ID.
+		modelID?: string;
 		readonly providerID: string;
 		name: string;
 		enabled: boolean;
