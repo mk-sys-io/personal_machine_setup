@@ -254,14 +254,37 @@ def deploy_systemd() -> bool:
         REPO_ROOT / "etc/ark/systemd/ark-netns-probe.timer",
         "/etc/systemd/system/ark-netns-probe.timer",
     )
-    rc, _ = run_priv("systemctl", "daemon-reload")
-    if rc != 0:
-        log_warn("systemctl daemon-reload failed — probe timer may be stale")
-    rc, _ = run_priv("systemctl", "enable", "--now", "ark-netns-probe.timer")
-    if rc != 0:
-        log_warn("could not enable ark-netns-probe.timer")
+    # daemon-reload + probe-timer enable deliberately live in main,
+    # after _render_staged_templates(): systemd must never load a raw
+    # template unit (broken ExecStart tokens).
     log_ok("internet-netns.service + nftables override + netns probe deployed")
     return changed
+
+
+def _render_staged_templates() -> None:
+    """Render gomplate templates staged by the deploy_file steps above.
+
+    Runs the same render_templates.py pass 61's substitution uses
+    (atomic in-place render), here in 60 so a --only 60 run never
+    leaves raw templates live: the per-netns resolv.conf must never
+    sit unrendered on its deployed path, and the daemon-reload in
+    main must never see an unrendered unit. Fail-closed: any render
+    failure raises before the reload.
+    """
+    render_paths = ark_common.env_paths()["ARK_RENDER_PATHS"].split()
+    renv = ark_common.render_env()
+    rc, out = run_priv(
+        "env",
+        *(f"{k}={v}" for k, v in renv.items()),
+        "python3",
+        str(REPO_ROOT / "lib/helpers/render_templates.py"),
+        *render_paths,
+    )
+    if rc != 0:
+        log_error(f"Template rendering failed (rc={rc}):")
+        log_error(out.strip())
+        raise RuntimeError("template rendering failed")
+    log_ok(out.strip())
 
 
 def deploy_sysctl() -> bool:
@@ -546,6 +569,15 @@ def main(argv: list[str]) -> int:
         changed |= deploy_ark(bin_path)
         changed |= deploy_ark_perms(data_path)
         changed |= deploy_timeshift(data_path, helpers_dir)
+        _render_staged_templates()
+        # Warn-only reload (as before): render failures already raised
+        # above, so systemd only ever loads rendered units here.
+        rc, _ = run_priv("systemctl", "daemon-reload")
+        if rc != 0:
+            log_warn("systemctl daemon-reload failed — probe timer may be stale")
+        rc, _ = run_priv("systemctl", "enable", "--now", "ark-netns-probe.timer")
+        if rc != 0:
+            log_warn("could not enable ark-netns-probe.timer")
     except Exception as exc:
         log_error(f"60-ark-deploy: {exc}")
         _result("FAIL", False, str(exc))

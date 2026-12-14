@@ -13,8 +13,13 @@ Read this when an app launched through its netmgr shim (currently only
 Can't reach opencode.ai. Check the network connection. (getaddrinfo EAI_AGAIN opencode.ai)
 ```
 
-Exiting and relaunching the app does not help; rebooting does. Episodes
-correlate with long idle / suspend, but not every time.
+Exiting and relaunching only the app's front-end does not help if a
+background daemon survives holding the poisoned `resolv.conf` inode;
+restart the whole app (front-end + daemon) or reboot. The recurring
+cause was installs before the atomic-staging fix: step 60 copied raw
+templates in place over the bind-mounted `resolv.conf`, wedging every
+wrapped process started before the install (see backlog 021).
+Episodes also correlated with long idle / suspend, but not every time.
 
 ## What the logger does
 

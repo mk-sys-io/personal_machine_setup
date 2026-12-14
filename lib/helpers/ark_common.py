@@ -175,31 +175,58 @@ def _priv_stat(dst: str) -> tuple[str, str]:
     return parts[0], parts[1]
 
 
-def deploy_file(
-    src: str | Path, dst: str | Path, mode: str = "644", owner: str = "root:root"
-) -> bool:
-    """Privileged deploy with idempotency signal; mirrors predecessor deploy_file.
+def _install_staged(src_s: str, dst_s: str, mode: str, owner: str) -> bool:
+    """Install src over dst via a staged temp + atomic rename.
 
-    sudo cmp -s guard: identical bytes skip the copy but still enforce
-    mode/owner (bash parity). Returns True when bytes were copied OR
-    mode/owner were repaired, False when already correct. Any
-    privileged step failing raises RuntimeError (fail-closed; False
-    never means failure).
+    The temp lives in dst's own directory, receives the final
+    mode/owner there, and is renamed over dst — dst's old inode is
+    never truncated, so anything holding it open (e.g. the
+    bind-mounted per-netns resolv.conf) keeps the previous content
+    instead of a half-written file. Returns True (bytes installed).
+    Raises RuntimeError on any privileged failure (temp cleaned up,
+    dst untouched).
     """
-    src_s, dst_s = str(src), str(dst)
-    rc, _ = run_priv("cmp", "-s", src_s, dst_s)
-    if rc != 0:
+    dst_dir = os.path.dirname(dst_s) or "."
+    rc, out = run_priv("mktemp", f"{dst_dir}/.deploy-XXXXXX")
+    tmp_s = out.strip()
+    if rc != 0 or not tmp_s:
+        raise RuntimeError(
+            f"ark_common: sudo mktemp in {dst_dir} failed (rc={rc}): {out.strip()}"
+        )
+    try:
         for cmd in (
-            ("cp", src_s, dst_s),
-            ("chmod", mode, dst_s),
-            ("chown", owner, dst_s),
+            ("cp", src_s, tmp_s),
+            ("chmod", mode, tmp_s),
+            ("chown", owner, tmp_s),
+            ("mv", tmp_s, dst_s),
         ):
             crc, out = run_priv(*cmd)
             if crc != 0:
                 raise RuntimeError(
                     f"ark_common: sudo {' '.join(cmd)} failed (rc={crc}): {out.strip()}"
                 )
-        return True
+    finally:
+        run_priv("rm", "-f", tmp_s)
+    return True
+
+
+def deploy_file(
+    src: str | Path, dst: str | Path, mode: str = "644", owner: str = "root:root"
+) -> bool:
+    """Privileged deploy with idempotency signal; mirrors predecessor deploy_file.
+
+    sudo cmp -s guard: identical bytes skip the install but still
+    enforce mode/owner (bash parity). Changed bytes are installed
+    atomically via _install_staged (never truncated in place).
+    Returns True when bytes were (re)installed OR mode/owner were
+    repaired, False when already correct. Any privileged step
+    failing raises RuntimeError (fail-closed; False never means
+    failure).
+    """
+    src_s, dst_s = str(src), str(dst)
+    rc, _ = run_priv("cmp", "-s", src_s, dst_s)
+    if rc != 0:
+        return _install_staged(src_s, dst_s, mode, owner)
     cur_mode, cur_owner = _priv_stat(dst_s)
     for cmd in (("chmod", mode, dst_s), ("chown", owner, dst_s)):
         crc, out = run_priv(*cmd)
