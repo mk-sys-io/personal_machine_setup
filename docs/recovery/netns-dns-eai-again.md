@@ -18,22 +18,28 @@ correlate with long idle / suspend, but not every time.
 
 ## What the logger does
 
-`ark-netns-probe.timer` fires `ark-netns-probe.service` every 5 minutes
+`ark-netns-probe.timer` fires `ark-netns-probe.service` every 1 minute
 (`Persistent=true`: a run missed during suspend fires immediately on
-resume). Each run executes `netmgr namespace probe`, which resolves
-`github.com` from inside `internet-netns` via the per-netns
-`/etc/resolv.conf`. One failure is only "suspect"; a second failure 3 s
-later opens an incident. On the ok→fail transition the probe writes a
-timestamped bundle and mirrors a bounded summary to the journal; while
-failing, each run appends a snapshot section to the open bundle; on
+resume). Each run executes `netmgr namespace probe`, which samples
+`opencode.ai` five times across ~25 s from inside `internet-netns` (via the
+per-netns `/etc/resolv.conf`) plus one `github.com` control lookup —
+failures arrive as intermittent bursts lasting seconds, so a single lookup
+per run lands in the gaps (the 2026-12-14 cluster was missed that way).
+Any failed lookup is only "suspect": if the failed domain(s) pass a confirm
+lookup 3 s later, the tick logs one journal warning and opens nothing; a
+failed confirm opens an incident. On the ok→fail transition the probe
+writes a timestamped bundle and mirrors a bounded summary to the journal;
+while failing, each run appends a snapshot section to the open bundle; on
 recovery it appends a recovery section and logs one journal line.
 
 Bundles live in `/opt/ark/logs/incidents/ns-<UTC timestamp>-<pid>.log`
-(newest 10 kept). Journal: `journalctl -u ark-netns-probe`.
+(newest 10 kept; the directory is root-only — list and read it with `sudo`).
+Journal: `sudo journalctl -u ark-netns-probe --no-pager`.
 
 ## Reading a bundle
 
-Sections, in order: header (trigger, previous verdict, boot-id, uptime) →
+Sections, in order: header (trigger, previous verdict, tick lookups,
+boot-id, uptime) →
 DNS triad (in-ns `getent` for `opencode.ai` and `github.com`, in-ns
 `dig @1.1.1.1` / `@8.8.8.8`, host `getent`, host `dig @127.0.0.1`) →
 in-ns link/route/neigh + resolv.conf + its bind mount → host veth link,
@@ -44,6 +50,10 @@ dnsmasq, internet-netns, nftables, kernel WiFi/PM).
 
 Decision shortcuts:
 
+- Header `tick_lookups` shows the burst shape at capture time: all samples
+  failed = sustained outage; a minority failed = intermittent bursts (the
+  2026-12-14 pattern). `github.com` failing alongside `opencode.ai` points
+  at the path; only `opencode.ai` failing points at that resolver/name.
 - In-ns `getent` fails but in-ns `dig` works → resolver/glbc-side, not path.
 - In-ns everything fails, host `dig @127.0.0.1` works → path beyond the
   host resolver: compare in-ns link/route/neigh and host veth/NAT sections.
@@ -64,7 +74,9 @@ sudo ip netns exec internet-netns ip route
 sudo ip netns exec internet-netns cat /etc/resolv.conf
 ip -d link show veth-inet-host
 sudo nft list ruleset
-journalctl --since "-30 min" -u NetworkManager -u dnsmasq -u internet-netns --no-pager
+sudo journalctl --since "-30 min" -u NetworkManager -u dnsmasq -u internet-netns --no-pager
+sudo ls -lat /opt/ark/logs/incidents/
+sudo journalctl -u ark-netns-probe --since "-2 hours" --no-pager
 ```
 
 Bisect without rebooting: exit the app, then

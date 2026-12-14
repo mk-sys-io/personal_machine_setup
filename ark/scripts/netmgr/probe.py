@@ -3,9 +3,12 @@
 Wrapped apps intermittently fail with `getaddrinfo EAI_AGAIN` after long
 idle/suspend. The cause was not yet captured live because preserving the
 network-stack state required manual commands at the exact moment of the
-episode. This probe runs unattended (systemd timer, every 5 min) and, on a
+episode. This probe runs unattended (systemd timer, every 1 min) and, on a
 confirmed in-ns DNS failure, preserves a timestamped evidence bundle plus a
-journal summary — the probe equivalent of iwlwifi-probe-guard.
+journal summary — the probe equivalent of iwlwifi-probe-guard. Each tick
+samples the incident domain five times across ~25s plus one control lookup:
+failures are intermittent bursts lasting seconds, and the 2026-12-14
+episodes showed a single lookup per tick lands in the gaps.
 
 TEMPORARY INSTRUMENTATION: review by 2027-06-13 (backlog entry 021). If no
 incident is captured by then, retirement is the default candidate; if an
@@ -49,6 +52,10 @@ INCIDENTS_DIR = Path(ARK_DATA) / "logs" / "incidents"
 KEEP_INCIDENTS = 10
 PROBE_TIMEOUT_SEC = 15
 CONFIRM_DELAY_SEC = 3
+# Burst-aware tick (detector v2): failures are intermittent bursts, so one
+# lookup per tick is not enough — sample repeatedly across the tick window.
+TICK_LOOKUPS = 5
+TICK_SPACING_SEC = 5
 
 
 def _boot_id() -> str:
@@ -98,6 +105,32 @@ def _getent_in_ns(domain: str) -> tuple[int, float]:
     return rc, elapsed
 
 
+def _tick_lookups() -> list[tuple[str, int, float]]:
+    """One probe tick: sample the incident domain repeatedly (failures are
+    intermittent bursts), then one control lookup of the test domain."""
+    results: list[tuple[str, int, float]] = []
+    for i in range(TICK_LOOKUPS):
+        if i:
+            time.sleep(TICK_SPACING_SEC)
+        rc, elapsed = _getent_in_ns(INCIDENT_DOMAIN)
+        results.append((INCIDENT_DOMAIN, rc, elapsed))
+    rc, elapsed = _getent_in_ns(DNS_TEST_DOMAIN)
+    results.append((DNS_TEST_DOMAIN, rc, elapsed))
+    return results
+
+
+def _failure_summary(lookups: list[tuple[str, int, float]]) -> str:
+    parts: list[str] = []
+    for domain in dict.fromkeys(d for d, _rc, _e in lookups):
+        mine = [(rc, e) for d, rc, e in lookups if d == domain]
+        failed = [f"rc={rc} {e:.1f}s" for rc, e in mine if rc != 0]
+        part = f"{domain} {len(failed)}/{len(mine)} failed"
+        if failed:
+            part += f" ({', '.join(failed)})"
+        parts.append(part)
+    return ", ".join(parts)
+
+
 def _ns_exists() -> bool:
     return NETNS_NAME in namespace.netns.listnetns()
 
@@ -136,10 +169,18 @@ def _cmd_section(
     _section(fh, f"{title} (rc={rc}, {elapsed:.2f}s)", out or "<empty>")
 
 
-def _capture_bundle(fh: TextIO, reason: str, prev_verdict: str, *, full: bool) -> None:
+def _capture_bundle(
+    fh: TextIO,
+    reason: str,
+    prev_verdict: str,
+    *,
+    full: bool,
+    tick_summary: str = "",
+) -> None:
     fh.write(
         f"in-ns DNS incident bundle — reason={reason} prev_verdict={prev_verdict}\n"
     )
+    fh.write(f"tick_lookups: {tick_summary or 'n/a'}\n")
     fh.write(f"captured: {datetime.now(timezone.utc).isoformat()}\n")
     fh.write(f"boot_id: {_boot_id()}\n")
     try:
@@ -310,20 +351,24 @@ def _prune_incidents() -> None:
             pass
 
 
-def _open_incident(reason: str, prev_verdict: str, *, full: bool = True) -> Path:
+def _open_incident(
+    reason: str, prev_verdict: str, *, full: bool = True, tick_summary: str = ""
+) -> Path:
     INCIDENTS_DIR.mkdir(parents=True, exist_ok=True, mode=0o750)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     path = INCIDENTS_DIR / f"ns-{stamp}-{os.getpid()}.log"
     with path.open("w") as fh:
-        _capture_bundle(fh, reason, prev_verdict, full=full)
+        _capture_bundle(fh, reason, prev_verdict, full=full, tick_summary=tick_summary)
     os.chmod(path, 0o640)
     return path
 
 
-def _append_snapshot(incident: Path, reason: str, prev_verdict: str) -> None:
+def _append_snapshot(
+    incident: Path, reason: str, prev_verdict: str, *, tick_summary: str = ""
+) -> None:
     with incident.open("a") as fh:
         fh.write("\n\n--- snapshot ---\n")
-        _capture_bundle(fh, reason, prev_verdict, full=True)
+        _capture_bundle(fh, reason, prev_verdict, full=True, tick_summary=tick_summary)
 
 
 def _maybe_warn_review(state: dict[str, str]) -> bool:
@@ -359,15 +404,20 @@ def _run_locked(reason: str, force_bundle: bool) -> int:
         _write_state(state)
         return 0
 
-    rc, elapsed = _getent_in_ns(DNS_TEST_DOMAIN)
-    ok = rc == 0
-    if not ok:
+    lookups = _tick_lookups()
+    tick_summary = _failure_summary(lookups)
+    failed_domains = list(dict.fromkeys(d for d, rc, _e in lookups if rc != 0))
+    ok = not failed_domains
+    if failed_domains:
         opslog.info(
-            f"in-ns DNS probe failed for {DNS_TEST_DOMAIN} in {elapsed:.1f}s — confirming in {CONFIRM_DELAY_SEC}s"
+            f"in-ns DNS suspect burst: {tick_summary} "
+            f"— confirming in {CONFIRM_DELAY_SEC}s"
         )
         time.sleep(CONFIRM_DELAY_SEC)
-        rc, elapsed = _getent_in_ns(DNS_TEST_DOMAIN)
-        ok = rc == 0
+        still_failed = [d for d in failed_domains if _getent_in_ns(d)[0] != 0]
+        ok = not still_failed
+        if ok:
+            opslog.warn(f"in-ns DNS suspect burst cleared on confirm: {tick_summary}")
 
     if ok:
         if prev == "fail":
@@ -376,7 +426,9 @@ def _run_locked(reason: str, force_bundle: bool) -> int:
             if incident and Path(incident).is_file():
                 with Path(incident).open("a") as fh:
                     fh.write("\n\n--- recovery ---\n")
-                    _capture_bundle(fh, reason, prev, full=False)
+                    _capture_bundle(
+                        fh, reason, prev, full=False, tick_summary=tick_summary
+                    )
         state["verdict"] = "ok"
         state["incident"] = ""
         _write_state(state)
@@ -384,12 +436,14 @@ def _run_locked(reason: str, force_bundle: bool) -> int:
 
     # Confirmed failure.
     if prev == "fail" and state.get("incident") and Path(state["incident"]).is_file():
-        _append_snapshot(Path(state["incident"]), reason, prev)
+        _append_snapshot(
+            Path(state["incident"]), reason, prev, tick_summary=tick_summary
+        )
         opslog.warn(
             f"in-ns DNS still failing — snapshot appended to {state['incident']}"
         )
     else:
-        path = _open_incident(reason, prev)
+        path = _open_incident(reason, prev, tick_summary=tick_summary)
         _prune_incidents()
         opslog.error(
             f"in-ns DNS incident captured: {path} "
