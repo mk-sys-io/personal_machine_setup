@@ -308,7 +308,7 @@ write-only display artifact (model id + badge + contextWindow + maxTokens per
 admitted model), not read by scout. Context window/max tokens come from
 upstream catalog metadata via descriptor-configured field paths. When a provider
 reports no value for either field, scout writes `null` rather than a guessed
-default; consumers (e.g. the Pi extension) supply their own fallbacks and
+default; consumers (e.g. the OpenCode plugin) supply their own fallbacks and
 decide whether to surface the value in display names.
 The OpenCode plugin (`dev/opencode/deploy/plugins/scout.ts`) groups the
 catalog by the segment before the first `/`: one provider per upstream
@@ -321,6 +321,14 @@ without a usable upstream segment fall back to a single `scout` provider
 (`Scout (free models)`) with full ids.
 No CHANGELOG.md.
 
+LiteLLM addressing is zone-aware: the plugin reads its own default route and
+uses `127.0.0.1:4000` host-side, or the veth gateway (config.txt
+`NETNS_HOST`) when OpenCode runs inside `internet-netns`; `SCOUT_LITELLM_URL`
+overrides both. The host-side gateway needs upstream DNS under Ark policy:
+`openrouter.ai` and `ai-gateway.kilo.ai` are listed in the focused blocklist
+exceptions and the locked infra allowlist. Edit those lists only while
+unrestricted — Ark freezes blocklist/allowlist edits in focused/locked.
+
 ## 6. Verification
 
 - Units: `systemctl --user status scout.timer scout.service scout-litellm.service`.
@@ -330,6 +338,12 @@ No CHANGELOG.md.
 - Postgres: `podman volume exists scout-pgdb` + `scout-pgdb.service` active.
 - Registry: `curl -H "Authorization: Bearer $LITELLM_MASTER_KEY" http://127.0.0.1:4000/model/info`
   (live smoke belongs to the operator acceptance block, not this doc).
+- Zone addressing: the same `/v1/models` probe must answer on `127.0.0.1:4000`
+  from the host and on `NETNS_HOST:4000` from inside `internet-netns`
+  (`sudo netmgr namespace exec …` or `inet …`).
+- Ark modes: in focused/locked, re-run the zone probe plus one real
+  generation per provider; a DNS failure there means the provider domain
+  is missing from the focused exceptions / locked infra lists.
 - Validate descriptors: `scout validate --providers-dir ~/.config/scout/providers`.
 - Last report verdict: `tail -n1 "$(ls -t ~/.local/state/scout/report-*.md | head -1)"`.
 

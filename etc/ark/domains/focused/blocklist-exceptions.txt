@@ -8,3 +8,8 @@ i.ytimg.com
 
 # DNS health-check probe (DNS_TEST_DOMAIN in config.txt) — must never be blocked
 github.com
+
+# Scout/LiteLLM upstreams (host-side gateway must resolve these in focused
+# mode; both are .ai, covered by the bare `ai` TLD block in the custom list)
+openrouter.ai
+ai-gateway.kilo.ai

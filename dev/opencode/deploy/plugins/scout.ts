@@ -4,7 +4,11 @@ import { join } from "node:path";
 import { Model, type ModelInfo, Plugin, Provider, type ProviderInfo } from "@opencode/plugin";
 
 const PROVIDER_ID = "scout";
-const BASE_URL = "http://127.0.0.1:4000/v1";
+const LOOPBACK_URL = "http://127.0.0.1:4000";
+const LITELLM_PORT = 4000;
+// Ark internet-namespace veth name (config.txt: NETNS_VETH_NS). OpenCode is
+// the only netns grant, so it normally runs inside that namespace.
+const NETNS_VETH = "veth-inet-ns";
 const DISPLAY_PATH = join(homedir(), ".local", "state", "scout", "catalog.display.json");
 const ENV_PATH = join(homedir(), ".config", "scout", "scout.env");
 const POLL_INTERVAL_MS = 30_000;
@@ -162,8 +166,56 @@ function readLitellmKey(): string | undefined {
   return undefined;
 }
 
+// OpenCode may run inside the Ark internet namespace (netmgr grant), where
+// 127.0.0.1 is the namespace loopback and the host's LiteLLM is reachable
+// only via the veth peer (config.txt: NETNS_HOST). Detect the zone from the
+// default route: inside the namespace it always leaves via the veth, and its
+// gateway is the host end of the pair. /proc/net/route is world-readable
+// (unlike /proc/1/ns/net, which returns EACCES under ptrace protection).
+function namespaceGateway(raw: string): string | undefined {
+  for (const line of raw.split("\n").slice(1)) {
+    const [iface, destination, gateway] = line.trim().split(/\s+/);
+    if (iface !== NETNS_VETH || destination !== "00000000" || gateway === undefined) continue;
+    if (!/^[0-9a-fA-F]{8}$/.test(gateway)) continue;
+    const value = Number.parseInt(gateway, 16);
+    const octets = [
+      value & 0xff,
+      (value >>> 8) & 0xff,
+      (value >>> 16) & 0xff,
+      (value >>> 24) & 0xff,
+    ];
+    return octets.join(".");
+  }
+  return undefined;
+}
+
+function readRouteRaw(): string {
+  try {
+    return readFileSync("/proc/net/route", "utf8");
+  } catch {
+    return "";
+  }
+}
+
+// SCOUT_LITELLM_URL overrides; otherwise address LiteLLM by zone so the same
+// plugin works host-side (loopback) and in-namespace (veth gateway). The
+// override is an origin like scout.py's (no /v1 suffix), so normalize both.
+function withV1(base: string): string {
+  const trimmed = base.replace(/\/+$/, "");
+  return trimmed.endsWith("/v1") ? trimmed : `${trimmed}/v1`;
+}
+
+function resolveBaseUrl(): string {
+  const override = process.env.SCOUT_LITELLM_URL;
+  if (override !== undefined && override.length > 0) return withV1(override);
+  const gateway = namespaceGateway(readRouteRaw());
+  const origin = gateway === undefined ? LOOPBACK_URL : `http://${gateway}:${LITELLM_PORT}`;
+  return withV1(origin);
+}
+
 function loadState(): ScoutState {
   const apiKey = readLitellmKey();
+  const baseURL = resolveBaseUrl();
   const raw = readCatalogRaw();
   let entries: ScoutEntry[] = [];
   if (raw.length > 0) {
@@ -194,7 +246,7 @@ function loadState(): ScoutState {
       activation: "enabled",
       package: "@opencode/ai/providers/openai-compatible",
       settings: {
-        baseURL: BASE_URL,
+        baseURL,
         ...(apiKey === undefined ? {} : { apiKey }),
       },
     };
