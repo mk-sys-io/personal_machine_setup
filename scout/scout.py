@@ -1204,7 +1204,7 @@ def _run_cycle(
 
         free_set = set(free_ids)
 
-        # upstream metadata for Pi display (context window / max tokens)
+        # upstream metadata for consumer display (context window / max tokens)
         cat = desc.get("catalog") if isinstance(desc.get("catalog"), dict) else {}
         cw_paths = (cat or {}).get("context_window_paths", [])
         if isinstance(cw_paths, str):

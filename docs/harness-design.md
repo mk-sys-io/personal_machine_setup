@@ -2,6 +2,11 @@
 
 ## Summary
 
+Status: the Consult/Plan/Build modes were first designed for Pi. The Pi
+agent was removed (`docs/postmortem/pi-removal-postmortem.md`); the modes
+now live in OpenCode, and Pi-specific mechanics below are retained as
+design history.
+
 First step: build Consult, Plan, and Build modes in Pi. Everything else
 (personas, prompt co-authoring, decision models) attaches to these modes.
 
@@ -246,7 +251,6 @@ timeout, ~14.7h). Never typecheck per edit.
 
 | Harness | Injection point | Notes |
 |---|---|---|
-| Pi | `tool_result` extension event (v1.4.0, `@earendil-works/pi-coding-agent`) | Verify on any Pi bump (unpinned in `packages/npm_packages.txt`) |
 | OpenCode | `tool.execute.after` | V2; no LSP block (deleted, inert) |
 | Claude Code | `PostToolUse` hook | Exit-2 stderr **or** `additionalContext`; plain stdout on exit 0 dropped |
 | Cursor | `afterFileEdit` / `postToolUse` | `loop_limit` default 5 applies to `stop`/`subagentStop` only, not file-edit hooks |
@@ -290,4 +294,3 @@ Concrete commands, version pins, and tier policy: `docs/typescript-tooling.md`.
 
 Wire (d) is optional and, if implemented, must follow §6.2 delivery rules,
 §6.3 latency budget, and §6.5 safety rules. Status: designed, not implemented.
-Pi adapter deferred until `dev/pi/` is restored (`docs/postmortem/pi-removal-postmortem.md`).

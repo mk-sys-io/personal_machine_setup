@@ -11,9 +11,9 @@ Tombstones stay one line. If a drop reason trips the ADR gate
 - created: 2026-09-17 · review-by: 2027-03-17
 - urgency: someday · effort: L
 - problem: Login shell is a bash monolith (`dotfiles/bashrc`); no zsh features; no cohesive terminal palette.
-- task: Migrate login shell to plain zsh + starship; theme kitty/fzf/starship/Pi in Catppuccin Mocha; bash stays as fallback.
+- task: Migrate login shell to plain zsh + starship; theme kitty/fzf/starship in Catppuccin Mocha; bash stays as fallback.
 - trigger: resume when active plans queue is clear; un-parks independently.
-- notes: P10k rejected (archived 2024); scope terminal + Pi only; prompt = rainbow pills via zsh function (starship can't color per-segment).
+- notes: P10k rejected (archived 2024); scope terminal only; prompt = rainbow pills via zsh function (starship can't color per-segment).
 - reverify: dead repo-rework/system/README.md Files-table row → enhancement index; Makefile hook per Stream A4.
 
 ## 002 nix-home-manager-only
