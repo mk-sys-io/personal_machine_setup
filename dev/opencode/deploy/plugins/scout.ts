@@ -122,11 +122,15 @@ function toModel(entry: ScoutEntry, providerID: string): ModelInfo {
   // variants of the same base model stay distinguishable by banner),
   // while modelID keeps the full catalog id LiteLLM registered.
   // Ungrouped entries (no upstream segment) keep the full id everywhere.
+  // A leading "~" (upstream latest-alias marker) is stripped from the
+  // display name only; catalog ID and modelID keep it verbatim.
   const grouped = entry.upstream.length > 0;
   const catalogID = grouped ? entry.rid : entry.id;
+  const displayID =
+    catalogID.startsWith("~") && catalogID.length > 1 ? catalogID.slice(1) : catalogID;
   const model = Model.Info.default(providerID, Model.ID.make(catalogID));
   if (grouped) model.modelID = entry.id;
-  model.name = `${catalogID}${badgeLabel}${ctxLabel}`;
+  model.name = `${displayID}${badgeLabel}${ctxLabel}`;
   model.enabled = true;
   model.capabilities = { tools: true, input: ["text"], output: ["text"] };
   model.cost = [{ input: 0, output: 0, cache: { read: 0, write: 0 } }];

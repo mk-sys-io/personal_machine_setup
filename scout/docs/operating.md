@@ -315,8 +315,10 @@ catalog by the segment before the first `/`: one provider per upstream
 (`scout-kilo`, `scout-openrouter`, …) bannered `Scout · Kilo` etc., with
 selectable refs `scout-<upstream>/<rid>`; the full catalog id
 (`<upstream>/<rid>`, as registered in LiteLLM) is sent as the model's
-`modelID`. Entries without a usable upstream segment fall back to a single
-`scout` provider (`Scout (free models)`) with full ids.
+`modelID`. Picker display names drop a leading `~` (the upstream
+latest-alias marker); catalog ID and `modelID` keep it verbatim. Entries
+without a usable upstream segment fall back to a single `scout` provider
+(`Scout (free models)`) with full ids.
 No CHANGELOG.md.
 
 ## 6. Verification
