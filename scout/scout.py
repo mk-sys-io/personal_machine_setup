@@ -1037,6 +1037,23 @@ def _report_path() -> Path:
     return REPORT_DIR / f"report-{_dt.date.today().strftime('%Y%m%d')}.md"
 
 
+def _append_report(path: Path, content: str) -> None:
+    """Append one run's section to the daily report, preserving earlier ones.
+
+    Reports are the decision log: same-day cycles append timestamped
+    sections instead of overwriting (an overwrite once destroyed a
+    same-day removal record). Read-modify-write through _atomic_write
+    keeps the write atomic; the cycle flock serializes writers, so no
+    append can be lost. Previous days' files are never touched.
+    """
+    try:
+        existing = path.read_text(encoding="utf-8")
+    except OSError:
+        existing = ""
+    sep = "\n" if existing and not existing.endswith("\n\n") else ""
+    _atomic_write(path, existing + sep + content)
+
+
 def _coerce_int(value: object) -> int | None:
     if isinstance(value, bool):
         return None
@@ -1500,7 +1517,9 @@ def _run_cycle(
     # report (writes report on change or warning)
     if changed or warnings:
         lines: list[str] = []
-        lines.append(f"# scout report — {_today()}")
+        lines.append(
+            f"# scout report — {_today()} {_dt.datetime.now().astimezone():%H:%M:%S %Z}"
+        )
         lines.append("")
         lines.append(
             f"trigger: {trigger}  providers: {', '.join(by_name.keys()) or '(none)'}"
@@ -1556,7 +1575,7 @@ def _run_cycle(
             verdict = "verdict: clean"
         lines.append(verdict)
         lines.append("")
-        _atomic_write(_report_path(), "\n".join(lines))
+        _append_report(_report_path(), "\n".join(lines))
 
     # display artifact: write catalog with badges for all admitted models
     display = []

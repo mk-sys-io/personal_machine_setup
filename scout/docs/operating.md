@@ -299,7 +299,8 @@ exists scout-pgdb`), the generator hard-fails rather than regenerating:
 | A model re-appears after removal | report `- flap <provider>/<id> — tombstone re-entered` | Investigate upstream catalog churn (tombstone flap). |
 | Model add in a run | report `- add <provider>/<id> — <badge>` | Badge ∈ {suffix, pricing_zero, flag, assumed}; reflects admission rule. |
 
-Verdict lines (last line of `~/.local/state/scout/report-YYYYMMDD.md`):
+Verdict lines (last line of the latest run section in
+`~/.local/state/scout/report-YYYYMMDD.md`):
 `verdict: clean (no changes)` / `verdict: warn — N warning(s)` / `verdict: clean`.
 
 ## 5. Journal / debugging
@@ -308,7 +309,10 @@ Journald via stdout/stderr of the unit: `journalctl --user -u scout.service`,
 `journalctl --user -u scout-litellm.service`. Rotation is journald's, not ours. Log metadata
 (status codes, error classes) only — never upstream keys or completion bodies.
 
-Reports are the decision log (`~/.local/state/scout/report-YYYYMMDD.md`); snapshot is
+Reports are the decision log (`~/.local/state/scout/report-YYYYMMDD.md`,
+append-only within the day: each report-writing run appends a timestamped
+section and earlier same-day sections are never rewritten; previous days'
+files are kept indefinitely, never deleted); snapshot is
 machine state; tombstones are observation memory; `catalog.display.json` is a
 write-only display artifact (model id + badge + contextWindow + maxTokens, plus
 capability facts when upstream states them — `reasoning` (`efforts`/`toggle`/
