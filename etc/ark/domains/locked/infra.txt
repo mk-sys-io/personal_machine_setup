@@ -63,6 +63,10 @@ assets.ngc.nvidia.com   # Model catalog (featured-models.json) — only needed i
 # LLM API (OpenAI-compatible chat completions; SearXNG AI-answers plugin)
 api.groq.com
 
+# Scout/LiteLLM free-model upstreams (host-side gateway catalog + inference)
+openrouter.ai
+ai-gateway.kilo.ai
+
 # Weather widget (waybar) — Open-Meteo forecast + ip-api geolocation
 api.open-meteo.com
 ip-api.com

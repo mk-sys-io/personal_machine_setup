@@ -28,6 +28,15 @@ scout: secrets sync units
 	# WantedBy=default.target); `systemctl enable` refuses generated units,
 	# so the quadlet generator enables it itself on every daemon-reload.
 	systemctl --user enable scout.service scout.timer scout-reloader.path scout-litellm.service
+	# scout.env/config.yaml are consumed only at process start (systemd
+	# EnvironmentFile snapshot; litellm reads config at startup). Bounce
+	# the proxy when already running so key rotation / config edits take
+	# effect; a stopped service stays stopped (fresh installs still
+	# start at acceptance).
+	if systemctl --user is-active --quiet scout-litellm.service; then \
+		systemctl --user restart scout-litellm.service; \
+		echo "scout-litellm.service restarted (scout.env/config.yaml re-read; brief downtime)"; \
+	fi
 	@echo "Scout units installed + enabled + daemon-reload complete (starts at acceptance)."
 
 secrets:

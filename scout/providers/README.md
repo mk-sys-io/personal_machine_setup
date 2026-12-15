@@ -41,6 +41,11 @@ Adding a provider = dropping one YAML file and touching nothing else. Identity k
 on `name:`, not filename, so file renames and template copies are safe; a duplicate
 `name:` across two files is a hard error that aborts the run before any fetch.
 
+Capability metadata in `catalog.display.json` (input modalities, tools/
+temperature support, reasoning controls) is extracted from OpenRouter-shaped
+record fields, not descriptor paths — a provider serving a different record
+shape gets context/max tokens only unless extraction is extended in scout.py.
+
 Unknown top-level keys, unknown rule `type:` values, missing required keys, and
 wrong types are contract errors (`scout validate`, `file:line:col`, exit 1).
 

@@ -8,9 +8,10 @@ published-facing rename moment; the working title 'scout' stays for all v1.
 ## 0. Quick start — first deploy
 
 End-to-end from a fresh machine to a populated LiteLLM registry. Steps marked
-manual are the ones `make scout` cannot do for you (it syncs, daemon-reloads, and
-enables units, but never starts services or pastes the salt). Everything else is
-`make scout`.
+manual are the ones `make scout` cannot do for you (it syncs, daemon-reloads,
+enables units, and restarts `scout-litellm.service` if it is already running —
+re-reading `scout.env` and `config.yaml` — but never starts a stopped service
+or pastes the salt). Everything else is `make scout`.
 
 ### 0.1 Prerequisites (manual, once)
 
@@ -103,8 +104,13 @@ Hit → a hardcoded name exists. No hit → none.
    `OPENAI_API_KEY`; for a genuinely keyless provider (Kilo) keep `auth: none`
    — scout then sends a space bearer, which such gateways accept.
 
-Refs resolve at load/reload time, not per request; restart or reload after
-changing the env var. Direct `litellm.completion()` calls do not resolve refs.
+The proxy resolves `os.environ/NAME` refs from its own process environment —
+a snapshot systemd took from `scout.env` when the service started. Editing
+`scout.env` alone changes nothing for the running proxy: re-running
+`make scout` restarts `scout-litellm.service` when it is running (brief
+downtime, in-flight requests dropped), or restart it directly with
+`systemctl --user restart scout-litellm.service`. Direct
+`litellm.completion()` calls do not resolve refs.
 
 **Auth changes are auto-recycled.** The snapshot records each provider's auth
 form at last sync; changing `auth` in a descriptor re-registers that provider's
@@ -293,7 +299,8 @@ exists scout-pgdb`), the generator hard-fails rather than regenerating:
 | A model re-appears after removal | report `- flap <provider>/<id> — tombstone re-entered` | Investigate upstream catalog churn (tombstone flap). |
 | Model add in a run | report `- add <provider>/<id> — <badge>` | Badge ∈ {suffix, pricing_zero, flag, assumed}; reflects admission rule. |
 
-Verdict lines (last line of `~/.local/state/scout/report-YYYYMMDD.md`):
+Verdict lines (last line of the latest run section in
+`~/.local/state/scout/report-YYYYMMDD.md`):
 `verdict: clean (no changes)` / `verdict: warn — N warning(s)` / `verdict: clean`.
 
 ## 5. Journal / debugging
@@ -302,15 +309,58 @@ Journald via stdout/stderr of the unit: `journalctl --user -u scout.service`,
 `journalctl --user -u scout-litellm.service`. Rotation is journald's, not ours. Log metadata
 (status codes, error classes) only — never upstream keys or completion bodies.
 
-Reports are the decision log (`~/.local/state/scout/report-YYYYMMDD.md`); snapshot is
+Reports are the decision log (`~/.local/state/scout/report-YYYYMMDD.md`,
+append-only within the day: each report-writing run appends a timestamped
+section and earlier same-day sections are never rewritten; previous days'
+files are kept indefinitely, never deleted); snapshot is
 machine state; tombstones are observation memory; `catalog.display.json` is a
-write-only display artifact (model id + badge + contextWindow + maxTokens per
-admitted model), not read by scout. Context window/max tokens come from
-upstream catalog metadata via descriptor-configured field paths. When a provider
-reports no value for either field, scout writes `null` rather than a guessed
-default; consumers (e.g. the Pi extension) supply their own fallbacks and
-decide whether to surface the value in display names.
+write-only display artifact (model id + badge + contextWindow + maxTokens, plus
+capability facts when upstream states them — `reasoning` (`efforts`/`toggle`/
+`mandatory`), `inputModalities`, `tools`, `temperature` — per admitted model),
+not read by scout. Context window/max tokens come from upstream catalog
+metadata via descriptor-configured field paths; capability facts come from the
+OpenRouter-shaped record fields (`architecture`, `supported_parameters`,
+OpenRouter `reasoning`, Kilo `opencode.reasoning_options`) via
+`_capability_meta`, not descriptor paths. When a provider reports no value for
+either field, scout writes `null` rather than a guessed default; consumers
+(e.g. the OpenCode plugin) supply their own fallbacks and decide whether to
+surface the value in display names. Capability facts are optional by design:
+absent ⇒ omitted from the artifact, never a reason to drop a model. The only
+admission gates are a usable record id and a free-evidence verdict (plus the
+descriptor keyword/modality filters, which drop only on positive contrary
+evidence); missing metadata degrades display, it does not exclude.
+The OpenCode plugin (`dev/opencode/deploy/plugins/scout.ts`) groups the
+catalog by the segment before the first `/`: one provider per upstream
+(`scout-kilo`, `scout-openrouter`, …) bannered `Scout · Kilo` etc., with
+selectable refs `scout-<upstream>/<rid>`; the full catalog id
+(`<upstream>/<rid>`, as registered in LiteLLM) is sent as the model's
+`modelID`. Picker display names drop a leading `~` (the upstream
+latest-alias marker); catalog ID and `modelID` keep it verbatim. Entries
+without a usable upstream segment fall back to a single `scout` provider
+(`Scout (free models)`) with full ids.
 No CHANGELOG.md.
+
+Catalog capability facts map to model metadata as follows. Reasoning
+`efforts` become picker variants (one per effort, canonical order
+`none < minimal < low < medium < high < xhigh < max`) via the
+openai-compatible package's `reasoningEffort` setting, which LiteLLM
+forwards as `reasoning_effort` to both upstreams (verified live,
+including `none` on toggle-only models); `toggle` models get
+`instant`/`thinking` variants the same way, and `mandatory` reasoning
+never offers an off variant. `inputModalities` advertises `image` only
+when upstream lists it — audio/video/file/pdf scout reports are not
+advertised because their acceptance through LiteLLM is unverified.
+`tools`/`temperature` pass through when scout states them; absent
+facts fall back to the plugin's previous defaults (tools assumed,
+temperature unset).
+
+LiteLLM addressing is zone-aware: the plugin reads its own default route and
+uses `127.0.0.1:4000` host-side, or the veth gateway (config.txt
+`NETNS_HOST`) when OpenCode runs inside `internet-netns`; `SCOUT_LITELLM_URL`
+overrides both. The host-side gateway needs upstream DNS under Ark policy:
+`openrouter.ai` and `ai-gateway.kilo.ai` are listed in the focused blocklist
+exceptions and the locked infra allowlist. Edit those lists only while
+unrestricted — Ark freezes blocklist/allowlist edits in focused/locked.
 
 ## 6. Verification
 
@@ -321,6 +371,12 @@ No CHANGELOG.md.
 - Postgres: `podman volume exists scout-pgdb` + `scout-pgdb.service` active.
 - Registry: `curl -H "Authorization: Bearer $LITELLM_MASTER_KEY" http://127.0.0.1:4000/model/info`
   (live smoke belongs to the operator acceptance block, not this doc).
+- Zone addressing: the same `/v1/models` probe must answer on `127.0.0.1:4000`
+  from the host and on `NETNS_HOST:4000` from inside `internet-netns`
+  (`sudo netmgr namespace exec …` or `inet …`).
+- Ark modes: in focused/locked, re-run the zone probe plus one real
+  generation per provider; a DNS failure there means the provider domain
+  is missing from the focused exceptions / locked infra lists.
 - Validate descriptors: `scout validate --providers-dir ~/.config/scout/providers`.
 - Last report verdict: `tail -n1 "$(ls -t ~/.local/state/scout/report-*.md | head -1)"`.
 
