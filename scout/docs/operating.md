@@ -8,9 +8,10 @@ published-facing rename moment; the working title 'scout' stays for all v1.
 ## 0. Quick start — first deploy
 
 End-to-end from a fresh machine to a populated LiteLLM registry. Steps marked
-manual are the ones `make scout` cannot do for you (it syncs, daemon-reloads, and
-enables units, but never starts services or pastes the salt). Everything else is
-`make scout`.
+manual are the ones `make scout` cannot do for you (it syncs, daemon-reloads,
+enables units, and restarts `scout-litellm.service` if it is already running —
+re-reading `scout.env` and `config.yaml` — but never starts a stopped service
+or pastes the salt). Everything else is `make scout`.
 
 ### 0.1 Prerequisites (manual, once)
 
@@ -103,8 +104,13 @@ Hit → a hardcoded name exists. No hit → none.
    `OPENAI_API_KEY`; for a genuinely keyless provider (Kilo) keep `auth: none`
    — scout then sends a space bearer, which such gateways accept.
 
-Refs resolve at load/reload time, not per request; restart or reload after
-changing the env var. Direct `litellm.completion()` calls do not resolve refs.
+The proxy resolves `os.environ/NAME` refs from its own process environment —
+a snapshot systemd took from `scout.env` when the service started. Editing
+`scout.env` alone changes nothing for the running proxy: re-running
+`make scout` restarts `scout-litellm.service` when it is running (brief
+downtime, in-flight requests dropped), or restart it directly with
+`systemctl --user restart scout-litellm.service`. Direct
+`litellm.completion()` calls do not resolve refs.
 
 **Auth changes are auto-recycled.** The snapshot records each provider's auth
 form at last sync; changing `auth` in a descriptor re-registers that provider's
