@@ -1,7 +1,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { Model, type ModelInfo, Plugin, Provider, type ProviderInfo } from "@opencode/plugin";
+import {
+  Model,
+  type ModelInfo,
+  type ModelVariant,
+  Plugin,
+  Provider,
+  type ProviderInfo,
+} from "@opencode/plugin";
 
 const PROVIDER_ID = "scout";
 const LOOPBACK_URL = "http://127.0.0.1:4000";
@@ -13,6 +20,12 @@ const DISPLAY_PATH = join(homedir(), ".local", "state", "scout", "catalog.displa
 const ENV_PATH = join(homedir(), ".config", "scout", "scout.env");
 const POLL_INTERVAL_MS = 30_000;
 
+interface ScoutReasoning {
+  readonly efforts?: readonly string[];
+  readonly toggle?: boolean;
+  readonly mandatory?: boolean;
+}
+
 interface ScoutEntry {
   readonly id: string;
   readonly upstream: string;
@@ -20,6 +33,10 @@ interface ScoutEntry {
   readonly badge: string;
   readonly contextWindow?: number;
   readonly maxTokens?: number;
+  readonly reasoning?: ScoutReasoning;
+  readonly inputModalities?: readonly string[];
+  readonly tools?: boolean;
+  readonly temperature?: boolean;
 }
 
 interface ScoutProvider {
@@ -61,6 +78,51 @@ function splitCatalogID(id: string): { readonly upstream: string; readonly rid: 
   return { upstream: isUpstreamSlug(upstream) ? upstream : "", rid: id.slice(slash + 1) };
 }
 
+function parseStringList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out = value.filter((item): item is string => typeof item === "string" && item.length > 0);
+  return out.length > 0 ? out : undefined;
+}
+
+function parseReasoning(value: unknown): ScoutReasoning | undefined {
+  if (!isRecord(value)) return undefined;
+  const efforts = parseStringList(value.efforts);
+  const toggle = value.toggle === true ? true : undefined;
+  const mandatory = value.mandatory === true ? true : undefined;
+  if (efforts === undefined && toggle === undefined && mandatory === undefined) return undefined;
+  return {
+    ...(efforts === undefined ? {} : { efforts }),
+    ...(toggle === undefined ? {} : { toggle }),
+    ...(mandatory === undefined ? {} : { mandatory }),
+  };
+}
+
+function parseEntry(item: Record<string, unknown>): ScoutEntry | undefined {
+  const id = item.id;
+  if (typeof id !== "string") return undefined;
+  const contextWindow = item.contextWindow;
+  const maxTokens = item.maxTokens;
+  const reasoning = parseReasoning(item.reasoning);
+  const inputModalities = parseStringList(item.inputModalities);
+  const { upstream, rid } = splitCatalogID(id);
+  return {
+    id,
+    upstream,
+    rid,
+    badge: typeof item.badge === "string" ? item.badge : "",
+    ...(typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0
+      ? { contextWindow }
+      : {}),
+    ...(typeof maxTokens === "number" && Number.isFinite(maxTokens) && maxTokens > 0
+      ? { maxTokens }
+      : {}),
+    ...(reasoning === undefined ? {} : { reasoning }),
+    ...(inputModalities === undefined ? {} : { inputModalities }),
+    ...(typeof item.tools === "boolean" ? { tools: item.tools } : {}),
+    ...(typeof item.temperature === "boolean" ? { temperature: item.temperature } : {}),
+  };
+}
+
 function parseScoutEntries(raw: string): ScoutEntry[] {
   const parsed: unknown = JSON.parse(raw);
   if (!Array.isArray(parsed)) return [];
@@ -68,24 +130,8 @@ function parseScoutEntries(raw: string): ScoutEntry[] {
   const entries: ScoutEntry[] = [];
   for (const item of parsed) {
     if (!isRecord(item)) continue;
-    const id = item.id;
-    if (typeof id !== "string") continue;
-    const badge = item.badge;
-    const contextWindow = item.contextWindow;
-    const maxTokens = item.maxTokens;
-    const { upstream, rid } = splitCatalogID(id);
-    entries.push({
-      id,
-      upstream,
-      rid,
-      badge: typeof badge === "string" ? badge : "",
-      ...(typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0
-        ? { contextWindow }
-        : {}),
-      ...(typeof maxTokens === "number" && Number.isFinite(maxTokens) && maxTokens > 0
-        ? { maxTokens }
-        : {}),
-    });
+    const entry = parseEntry(item);
+    if (entry !== undefined) entries.push(entry);
   }
   return entries;
 }
@@ -105,6 +151,47 @@ function formatTokenCount(count: number): string {
     return thousands % 1 === 0 ? `${thousands}K` : `${thousands.toFixed(1)}K`;
   }
   return count.toString();
+}
+
+// Canonical effort ordering for the variant selector (upstream lists are
+// variously ascending/descending; "none" is the off switch, shown first).
+const EFFORT_ORDER: Readonly<Record<string, number>> = {
+  none: 0,
+  minimal: 1,
+  low: 2,
+  medium: 3,
+  high: 4,
+  xhigh: 5,
+  max: 6,
+};
+
+// Reasoning variant names restate the catalog facts via the
+// openai-compatible package's reasoningEffort setting, which the package
+// sends as `reasoning_effort` (verified end-to-end through LiteLLM for
+// both upstreams, including "none" on toggle-only models). Toggle models
+// use Kilo's published names: instant (off) / thinking (on, high effort).
+// Mandatory reasoning never offers an off variant.
+function buildVariants(entry: ScoutEntry): ModelVariant[] {
+  const reasoning = entry.reasoning;
+  if (reasoning === undefined) return [];
+  const efforts = reasoning.efforts;
+  if (efforts !== undefined && efforts.length > 0) {
+    const ordered = [...efforts]
+      .filter((effort) => !(reasoning.mandatory === true && effort === "none"))
+      .sort(
+        (a, b) =>
+          (EFFORT_ORDER[a] ?? Number.MAX_SAFE_INTEGER) -
+            (EFFORT_ORDER[b] ?? Number.MAX_SAFE_INTEGER) || a.localeCompare(b),
+      );
+    return ordered.map((effort) => ({ id: effort, settings: { reasoningEffort: effort } }));
+  }
+  if (reasoning.toggle === true && reasoning.mandatory !== true) {
+    return [
+      { id: "instant", settings: { reasoningEffort: "none" } },
+      { id: "thinking", settings: { reasoningEffort: "high" } },
+    ];
+  }
+  return [];
 }
 
 function toModel(entry: ScoutEntry, providerID: string): ModelInfo {
@@ -136,7 +223,19 @@ function toModel(entry: ScoutEntry, providerID: string): ModelInfo {
   if (grouped) model.modelID = entry.id;
   model.name = `${displayID}${badgeLabel}${ctxLabel}`;
   model.enabled = true;
-  model.capabilities = { tools: true, input: ["text"], output: ["text"] };
+  // Image is the only non-text input advertised: it is a standard chat
+  // content part both gateways accept. Audio/video/file/pdf modalities
+  // scout reports are not advertised — their acceptance through LiteLLM
+  // is unverified, and OpenCode would try to send them.
+  const inputModalities = ["text"];
+  if (entry.inputModalities?.includes("image") === true) inputModalities.push("image");
+  model.capabilities = {
+    tools: entry.tools ?? true,
+    input: inputModalities,
+    output: ["text"],
+    ...(entry.temperature === undefined ? {} : { temperature: entry.temperature }),
+  };
+  model.variants = buildVariants(entry);
   model.cost = [{ input: 0, output: 0, cache: { read: 0, write: 0 } }];
   model.limit = { context: contextWindow, output: maxTokens };
   return model;

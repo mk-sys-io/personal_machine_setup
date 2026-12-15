@@ -330,6 +330,20 @@ without a usable upstream segment fall back to a single `scout` provider
 (`Scout (free models)`) with full ids.
 No CHANGELOG.md.
 
+Catalog capability facts map to model metadata as follows. Reasoning
+`efforts` become picker variants (one per effort, canonical order
+`none < minimal < low < medium < high < xhigh < max`) via the
+openai-compatible package's `reasoningEffort` setting, which LiteLLM
+forwards as `reasoning_effort` to both upstreams (verified live,
+including `none` on toggle-only models); `toggle` models get
+`instant`/`thinking` variants the same way, and `mandatory` reasoning
+never offers an off variant. `inputModalities` advertises `image` only
+when upstream lists it — audio/video/file/pdf scout reports are not
+advertised because their acceptance through LiteLLM is unverified.
+`tools`/`temperature` pass through when scout states them; absent
+facts fall back to the plugin's previous defaults (tools assumed,
+temperature unset).
+
 LiteLLM addressing is zone-aware: the plugin reads its own default route and
 uses `127.0.0.1:4000` host-side, or the veth gateway (config.txt
 `NETNS_HOST`) when OpenCode runs inside `internet-netns`; `SCOUT_LITELLM_URL`

@@ -11,6 +11,14 @@ declare module "@opencode/plugin" {
 		tools: boolean;
 		input: string[];
 		output: string[];
+		temperature?: boolean;
+	}
+
+	export interface ModelVariant {
+		id: string;
+		settings?: Record<string, unknown>;
+		headers?: Record<string, string>;
+		body?: Record<string, unknown>;
 	}
 
 	export interface ModelCostTier {
@@ -34,10 +42,11 @@ declare module "@opencode/plugin" {
 		name: string;
 		enabled: boolean;
 		capabilities: ModelCapabilities;
+		variants?: ModelVariant[];
 		cost: ModelCostTier[];
 		limit: ModelLimit;
-		// Remaining runtime fields (variants, time, status, ...) are populated
-		// by Model.Info.default at runtime and are not read by local plugins.
+		// Remaining runtime fields (time, status, ...) are populated by
+		// Model.Info.default at runtime; plugins may overwrite `variants`.
 		[key: string]: unknown;
 	}
 
