@@ -304,12 +304,21 @@ Journald via stdout/stderr of the unit: `journalctl --user -u scout.service`,
 
 Reports are the decision log (`~/.local/state/scout/report-YYYYMMDD.md`); snapshot is
 machine state; tombstones are observation memory; `catalog.display.json` is a
-write-only display artifact (model id + badge + contextWindow + maxTokens per
-admitted model), not read by scout. Context window/max tokens come from
-upstream catalog metadata via descriptor-configured field paths. When a provider
-reports no value for either field, scout writes `null` rather than a guessed
-default; consumers (e.g. the OpenCode plugin) supply their own fallbacks and
-decide whether to surface the value in display names.
+write-only display artifact (model id + badge + contextWindow + maxTokens, plus
+capability facts when upstream states them — `reasoning` (`efforts`/`toggle`/
+`mandatory`), `inputModalities`, `tools`, `temperature` — per admitted model),
+not read by scout. Context window/max tokens come from upstream catalog
+metadata via descriptor-configured field paths; capability facts come from the
+OpenRouter-shaped record fields (`architecture`, `supported_parameters`,
+OpenRouter `reasoning`, Kilo `opencode.reasoning_options`) via
+`_capability_meta`, not descriptor paths. When a provider reports no value for
+either field, scout writes `null` rather than a guessed default; consumers
+(e.g. the OpenCode plugin) supply their own fallbacks and decide whether to
+surface the value in display names. Capability facts are optional by design:
+absent ⇒ omitted from the artifact, never a reason to drop a model. The only
+admission gates are a usable record id and a free-evidence verdict (plus the
+descriptor keyword/modality filters, which drop only on positive contrary
+evidence); missing metadata degrades display, it does not exclude.
 The OpenCode plugin (`dev/opencode/deploy/plugins/scout.ts`) groups the
 catalog by the segment before the first `/`: one provider per upstream
 (`scout-kilo`, `scout-openrouter`, …) bannered `Scout · Kilo` etc., with

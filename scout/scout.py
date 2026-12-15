@@ -1070,6 +1070,75 @@ def _first_int(record: object, paths: list[str]) -> int | None:
     return None
 
 
+def _str_list(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [v for v in value if isinstance(v, str) and v]
+
+
+def _capability_meta(rec: dict) -> dict:
+    """Upstream capability facts for one catalog record (display-only).
+
+    Both providers serve OpenRouter-shaped records: ``architecture`` and
+    ``supported_parameters`` are common; reasoning controls differ — Kilo
+    adds an ``opencode`` block (``reasoning_options``), OpenRouter adds a
+    ``reasoning`` object (``supported_efforts``/``mandatory``). Normalized
+    output omits absent facts; consumers apply their own defaults:
+
+    - ``inputModalities``: upstream list verbatim (may exceed what a given
+      consumer can actually send; filtering is the consumer's policy)
+    - ``tools``/``temperature``: bools, only when ``supported_parameters``
+      is present (absence there is known, not unknown)
+    - ``reasoning``: ``efforts`` when enumerated, ``toggle`` when on/off is
+      controllable without enumerated efforts, ``mandatory`` when upstream
+      says reasoning cannot be turned off
+    """
+    out: dict = {}
+    arch = rec.get("architecture")
+    if isinstance(arch, dict):
+        modalities = _str_list(arch.get("input_modalities"))
+        if modalities:
+            out["inputModalities"] = modalities
+    params = _str_list(rec.get("supported_parameters"))
+    if isinstance(rec.get("supported_parameters"), list):
+        out["tools"] = "tools" in params
+        out["temperature"] = "temperature" in params
+
+    reasoning: dict = {}
+    oc = rec.get("opencode")
+    if isinstance(oc, dict):
+        options = oc.get("reasoning_options")
+        if isinstance(options, list):
+            for opt in options:
+                if not isinstance(opt, dict):
+                    continue
+                if opt.get("type") == "effort":
+                    efforts = _str_list(opt.get("values"))
+                    if efforts:
+                        reasoning["efforts"] = efforts
+                elif opt.get("type") == "toggle":
+                    reasoning["toggle"] = True
+    robj = rec.get("reasoning")
+    if isinstance(robj, dict):
+        efforts = _str_list(robj.get("supported_efforts"))
+        if efforts:
+            reasoning["efforts"] = efforts
+        mandatory = robj.get("mandatory") is True
+        if mandatory:
+            reasoning["mandatory"] = True
+        if not efforts and not mandatory and "efforts" not in reasoning:
+            reasoning["toggle"] = True
+    if not reasoning and not isinstance(oc, dict) and "reasoning" in params:
+        # No structured controls from either shape, but the parameter is
+        # supported: offer a plain on/off toggle rather than nothing.
+        # (A present-but-empty Kilo `opencode` block is authoritative:
+        # its models without options expose no selector upstream either.)
+        reasoning["toggle"] = True
+    if reasoning:
+        out["reasoning"] = reasoning
+    return out
+
+
 def _fetch_metadata(desc: dict) -> dict[str, dict] | None:
     meta = desc.get("metadata")
     if not isinstance(meta, dict):
@@ -1204,7 +1273,9 @@ def _run_cycle(
 
         free_set = set(free_ids)
 
-        # upstream metadata for consumer display (context window / max tokens)
+        # upstream metadata for consumer display (context window / max
+        # tokens / capabilities; capabilities come from the catalog record
+        # itself — see _capability_meta)
         cat = desc.get("catalog") if isinstance(desc.get("catalog"), dict) else {}
         cw_paths = (cat or {}).get("context_window_paths", [])
         if isinstance(cw_paths, str):
@@ -1246,6 +1317,7 @@ def _run_cycle(
             meta[rid] = {
                 "contextWindow": cw,
                 "maxTokens": mt,
+                **_capability_meta(rec),
             }
 
         if not free_set and records:
@@ -1494,14 +1566,18 @@ def _run_cycle(
         meta = res.get("meta", {})
         for rid in sorted(res.get("free", set())):
             m = meta.get(rid, {}) if isinstance(meta, dict) else {}
-            display.append(
-                {
-                    "id": f"{name}/{rid}",
-                    "badge": res.get("verdicts", {}).get(rid, ""),
-                    "contextWindow": m.get("contextWindow"),
-                    "maxTokens": m.get("maxTokens"),
-                }
-            )
+            entry = {
+                "id": f"{name}/{rid}",
+                "badge": res.get("verdicts", {}).get(rid, ""),
+                "contextWindow": m.get("contextWindow"),
+                "maxTokens": m.get("maxTokens"),
+            }
+            # Optional capability facts: omit when upstream did not state
+            # them (distinct from unknown-but-defaulted consumer fallbacks).
+            for key in ("reasoning", "inputModalities", "tools", "temperature"):
+                if key in m:
+                    entry[key] = m[key]
+            display.append(entry)
     _atomic_write(DISPLAY_PATH, json.dumps(display, indent=2, sort_keys=True) + "\n")
 
     # summary
