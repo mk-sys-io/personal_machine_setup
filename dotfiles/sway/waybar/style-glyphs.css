@@ -129,23 +129,24 @@ window#waybar > box {
 /* Right-side modules */
 #pulseaudio,
 #network,
-#battery,
 #clock,
-#tray,
-#custom-notification,
-#custom-menu {
-    padding: 0 5.25px;
-    background-color: transparent;
-    color: @fg;
-}
-
 #custom-hw-mon {
     padding: 0 5.25px;
     background-color: transparent;
     color: @fg;
 }
 
-#clock.date {
+#battery {
+    padding: 0 5.25px;
+    background-color: transparent;
+    color: @primary;
+}
+
+#tray,
+#custom-notification,
+#custom-menu {
+    padding: 0 8px;
+    background-color: transparent;
     color: @fg;
 }
 
@@ -154,10 +155,6 @@ window#waybar > box {
 }
 
 /* Battery states */
-#battery {
-    color: @primary;
-}
-
 #battery.warning {
     color: @alert;
 }
@@ -187,36 +184,8 @@ window#waybar > box {
     color: #f38ba8;
 }
 
-#custom-network,
-#custom-notification,
 #custom-menu {
-    padding: 0 8px;
-}
-
-#custom-network {
-    color: @fg;
-}
-
-#custom-notification {
-    color: @fg;
-}
-
-#custom-menu {
-    color: @fg;
     transition: color 200ms ease-in-out;
-}
-
-#custom-menu.on {
-    color: @primary;
-}
-
-#custom-menu.connected {
-    color: @secondary;
-}
-
-#tray {
-    background-color: transparent;
-    padding: 0 8px;
 }
 
 #tray > .passive {

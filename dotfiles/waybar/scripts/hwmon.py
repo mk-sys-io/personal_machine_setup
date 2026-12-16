@@ -15,7 +15,9 @@ def _nvidia_query(fields: str) -> list[str] | None:
     try:
         result = subprocess.run(
             ["nvidia-smi", "--query-gpu=" + fields, "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True,
+            text=True,
+            timeout=5,
         )
         if result.returncode != 0:
             return None
@@ -56,7 +58,7 @@ def _gpu_temp_class(temp: int) -> str:
 def cpu_temp() -> dict[str, str]:
     if psutil is None:
         return {
-            "text": "<span color='#D29922'>\U0000f2c9</span> ?",
+            "text": "\U0000f2c9 ?",
             "tooltip": "CPU module unavailable \u2014 install psutil (`pip install psutil`)",
             "class": "error",
         }
@@ -87,7 +89,7 @@ def cpu_temp() -> dict[str, str]:
 
     if pkg_temp is None:
         return {
-            "text": "<span color='#D29922'>\U0000f2c9</span> ?",
+            "text": "\U0000f2c9 ?",
             "tooltip": "No CPU temperature sensors found",
             "class": "error",
         }
@@ -97,7 +99,7 @@ def cpu_temp() -> dict[str, str]:
         tip_lines.append(f"{label}: {int(temp)}\u00b0C")
 
     return {
-        "text": f"<span color='#D29922'>\U0000f2c9</span> {pkg_temp}\u00b0",
+        "text": f"\U0000f2c9 {pkg_temp}\u00b0",
         "tooltip": "\n".join(tip_lines),
         "class": _cpu_temp_class(pkg_temp),
     }
@@ -137,10 +139,12 @@ def hw_mon() -> dict[str, str]:
 
 
 def gpu_spec() -> dict[str, str]:
-    data = _nvidia_query("temperature.gpu,power.draw,fan.speed,utilization.gpu,memory.used,memory.total")
+    data = _nvidia_query(
+        "temperature.gpu,power.draw,fan.speed,utilization.gpu,memory.used,memory.total"
+    )
     if data is None or len(data) < 6:
         return {
-            "text": "<span color='#D29922'>\U0000f2db</span> ?",
+            "text": "\U0000f2db ?",
             "tooltip": "GPU monitoring unavailable \u2014 check NVIDIA driver / nvidia-smi",
             "class": "error",
         }
@@ -148,7 +152,7 @@ def gpu_spec() -> dict[str, str]:
     temp = _num(data[0])
     if temp is None:
         return {
-            "text": "<span color='#D29922'>\U0000f2db</span> ?",
+            "text": "\U0000f2db ?",
             "tooltip": "GPU temperature unavailable \u2014 nvidia-smi returned no reading",
             "class": "error",
         }
@@ -158,7 +162,9 @@ def gpu_spec() -> dict[str, str]:
     util = int(_num(data[3]) or 0)
     vram_used = _num(data[4])
     vram_total = _num(data[5])
-    vram_pct = (vram_used / vram_total * 100) if vram_used is not None and vram_total else 0
+    vram_pct = (
+        (vram_used / vram_total * 100) if vram_used is not None and vram_total else 0
+    )
 
     tip = f"GPU: {temp}\u00b0C"
     if power is not None:
@@ -170,7 +176,7 @@ def gpu_spec() -> dict[str, str]:
         tip += f"\nVRAM: {vram_used / 1024:.1f} / {vram_total / 1024:.1f} GiB ({vram_pct:.0f}%)"
 
     return {
-        "text": f"<span color='#D29922'>\U0000f2db</span> {temp}\u00b0",
+        "text": f"\U0000f2db {temp}\u00b0",
         "tooltip": tip,
         "class": _gpu_temp_class(temp),
     }
