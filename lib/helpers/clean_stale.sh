@@ -163,7 +163,7 @@ sweep_exclusive dev/git "$DEPLOY_DIR/init"
 # DOT_SWEEP_DENY, opposite semantics — SWEEP_UNLISTED suppresses only the
 # warning and grants zero sweep power. Anything else unlisted is unswept
 # (fail-closed). Advisory: stderr only, never touches ORPHANS/exit path.
-SWEEP_UNLISTED=(obsidian xdg)
+SWEEP_UNLISTED=(obsidian xdg qbittorrent)
 for src in "$REPO_ROOT"/dotfiles/*/; do
     [ -d "$src" ] || continue
     name="$(basename "$src")"

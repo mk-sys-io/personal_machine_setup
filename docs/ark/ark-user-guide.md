@@ -425,6 +425,9 @@ working during a focus session.
   templates. The app's listen port must match exactly (fixed port, no
   random-on-start, UPnP off); port drift fails closed. A router
   WAN→PC forward is also required for internet peers (operator step).
+  Fresh installs get port/random/UPnP/seeding defaults (seeding stops at
+  ratio 0) from the seed-if-absent `dotfiles/qbittorrent/qBittorrent.conf`;
+  existing installs set them once in the GUI.
 - For the full threat model and design constraints, see
   `restriction-policy.md`.
 

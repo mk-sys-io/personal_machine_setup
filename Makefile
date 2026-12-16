@@ -100,6 +100,12 @@ dotfiles: clean-stale
 	@[ -n "$(OBSIDIAN_VAULT_PATH)" ] || { echo "OBSIDIAN_VAULT_PATH empty, aborting"; exit 1; }
 	mkdir -p "$(OBSIDIAN_VAULT_PATH)/.obsidian"
 	[ -d "dotfiles/obsidian" ] && cp dotfiles/obsidian/* "$(OBSIDIAN_VAULT_PATH)/.obsidian/"
+	# qbittorrent — seed-only-if-absent config (app owns the file afterwards)
+	@if [ ! -e "$(DEPLOY_DIR)/qbittorrent/qBittorrent.conf" ]; then \
+		mkdir -p $(DEPLOY_DIR)/qbittorrent; \
+		cp dotfiles/qbittorrent/qBittorrent.conf $(DEPLOY_DIR)/qbittorrent/qBittorrent.conf; \
+		echo "qbittorrent: seeded default config (first run only)"; \
+	fi
 	@echo "Dotfiles deployed."
 
 dev:
