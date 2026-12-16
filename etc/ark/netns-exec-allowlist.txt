@@ -2,3 +2,4 @@
 # Format: /path/to/binary
 # A bare binary matches any args (e.g. opencode). Adding an approved binary = one-line edit to the source file.
 /home/mike/.opencode/bin/opencode
+/usr/bin/qbittorrent

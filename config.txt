@@ -65,6 +65,8 @@ NFT_DNS_PORTS=53,853
 NETNS_NAME=internet-netns
 NETNS_VETH_HOST=veth-inet-host
 NETNS_VETH_NS=veth-inet-ns
+# Inbound DNAT port -> namespace client; must match the app's listen port
+NETNS_INBOUND_PORT=18172
 NETNS_KEEPALIVE_TIME=60
 NETNS_KEEPALIVE_INTVL=10
 NETNS_KEEPALIVE_PROBES=3

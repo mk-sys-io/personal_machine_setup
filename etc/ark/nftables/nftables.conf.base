@@ -18,6 +18,11 @@ table inet filter {
 }
 
 table inet nat {
+        chain prerouting {
+                type nat hook prerouting priority dstnat; policy accept;
+                tcp dport {{ .Env.NETNS_INBOUND_PORT }} dnat ip to {{ .Env.NETNS_CLIENT }}
+                udp dport {{ .Env.NETNS_INBOUND_PORT }} dnat ip to {{ .Env.NETNS_CLIENT }}
+        }
         chain postrouting {
                 type nat hook postrouting priority srcnat; policy accept;
                 ip saddr {{ .Env.NETNS_SUBNET }} masquerade
