@@ -8,6 +8,15 @@ import opslog
 # Gomplate-templated constants
 ARK_DATA = "{{ .Env.ARK_DATA_PATH }}"
 
+# Bookmark-only: rendered into ManagedBookmarks in every mode, but absent
+# from locked/ DNS lists on purpose — resolves only unrestricted (via
+# /etc/hosts), dead in focused/locked. Never move into base.txt/session.txt,
+# or dns._build_allowlist would open it in locked DNS.
+HEADWIND_BOOKMARK: dict[str, str] = {
+    "name": "Headwind MDM",
+    "url": "https://{{ .Env.MDM_DOMAIN }}",
+}
+
 # Data-driven browser registry — adding/removing a browser = one dict entry.
 # `source_template` is the staged template under ARK_DATA_PATH (deployed by
 # lib/61-ark-policy.py). Brave/Chrome are Chromium-family: same profile layout,
@@ -152,11 +161,12 @@ def _deploy_templates() -> None:
 def render_chromium_bookmarks() -> dict[Path, str]:
     """Return {bookmarks.json_path: content} for Chromium-family browsers.
 
-    Pure render: reads locked/base.txt + locked/session.txt, writes
-    nothing, chmods nothing. Content is exactly what the prior
-    `_write_chromium_bookmarks` wrote (`json.dumps(..., indent=4) + "\\n"`).
-    Browsers without `managed_bookmarks` are skipped; missing source
-    files contribute no bookmarks.
+    Pure render: reads locked/base.txt + locked/session.txt, plus the
+    static HEADWIND_BOOKMARK (deduped by URL), writes nothing, chmods
+    nothing. Content is exactly what the prior `_write_chromium_bookmarks`
+    wrote (`json.dumps(..., indent=4) + "\\n"`). Browsers without
+    `managed_bookmarks` are skipped; missing source files contribute no
+    bookmarks.
     """
     locked_dir = Path(ARK_DATA) / "domains" / "locked"
     bookmarks: list[dict[str, str]] = []
@@ -173,6 +183,9 @@ def render_chromium_bookmarks() -> dict[Path, str]:
                 continue
             name = domain.split(".")[0].capitalize()
             bookmarks.append({"name": name, "url": f"https://{domain}"})
+
+    if all(entry["url"] != HEADWIND_BOOKMARK["url"] for entry in bookmarks):
+        bookmarks.append(dict(HEADWIND_BOOKMARK))
 
     rendered: dict[Path, str] = {}
     for _name, browser in BROWSERS.items():
@@ -199,7 +212,9 @@ def _generate_bookmarks() -> None:
 
     Cross-mode dependency: bookmarks are generated from locked-mode files
     in ALL modes (focused + locked). These files are the productive site
-    lists that define what the user CAN access.
+    lists that define what the user CAN access. HEADWIND_BOOKMARK is the
+    one exception: bookmark-only, intentionally unresolvable outside
+    unrestricted.
     """
     write_chromium_bookmarks(render_chromium_bookmarks())
 
