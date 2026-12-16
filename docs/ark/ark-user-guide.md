@@ -420,6 +420,11 @@ working during a focus session.
   tools get the namespace, not *what* those tools do.
 - Not run as root inside the namespace; identity is `$SUDO_USER`. No
   `--as-root`.
+- Inbound connections are opt-in per port: `NETNS_INBOUND_PORT`
+  (`config.txt`) is DNATed (TCP+UDP) to the namespace client in both nft
+  templates. The app's listen port must match exactly (fixed port, no
+  random-on-start, UPnP off); port drift fails closed. A router
+  WAN→PC forward is also required for internet peers (operator step).
 - For the full threat model and design constraints, see
   `restriction-policy.md`.
 
@@ -454,6 +459,34 @@ is passed through verbatim (no reserved argv); app **exit codes verbatim**;
 - `netmgr namespace status` — JSON: namespace · veth · routing
 - `netmgr namespace exec <cmd>` / `netmgr namespace run` — see below
 - namespace service started on `ark enable`; `internet-netns`
+
+### Background services in the namespace (service-hosted)
+
+Always-on daemons (none yet) join the existing namespace via a
+root-owned system unit instead of an allowlist grant — see
+`restriction-policy.md` "Background daemons: the systemd service path"
+for when to use which path. Skeleton when needed:
+
+```ini
+[Unit]
+Description=<daemon> in internet-netns
+After=internet-netns.service
+BindsTo=internet-netns.service
+
+[Service]
+User={{ .Env.USERNAME }}
+ExecStart=/usr/bin/<daemon>
+WorkingDirectory=/home/{{ .Env.USERNAME }}
+NetworkNamespacePath=/run/netns/{{ .Env.NETNS_NAME }}
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Deploy as `etc/ark/systemd/<app>.service` via `lib/60`
+(`deploy_systemd()`) + enable in `lib/61` (`reload_services()`), in
+unrestricted mode. Never also allowlist-grant a service-hosted binary.
 
 ### Grants — thin only
 

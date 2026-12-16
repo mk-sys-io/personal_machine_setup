@@ -355,6 +355,17 @@ integrated terminal, or plugin system (e.g. `opencode`'s command runner)
 means accepting that everything it spawns also has unfiltered internet. The
 allowlist validates the entry point only and cannot control what it spawns.
 
+### Namespace is IPv4 only — deliberate (2026-12-16)
+
+Do not treat missing IPv6 as an oversight or improvement opportunity
+without rechecking the host first. The room has no IPv6 addresses,
+routes, or NAT66 because usable IPv6 depends on router/ISP Router
+Advertisements (prefix/SLAAC or DHCPv6) — outside Ark's control and
+variable per router/ISP. Verified 2026-12-16: the TP-Link gateway's RA
+offered a default route only, no prefix, so the host had no global IPv6
+source address for NAT66 to borrow. Revisit only when the host has
+native global IPv6 by default, or a required service is IPv6-only.
+
 ### Grant evaluation checklist
 
 Before granting a new binary, assess:
@@ -370,6 +381,23 @@ Before granting a new binary, assess:
 4. Does the functionality justify the policy risk? There must be a concrete
    need the DNS allowlist cannot meet — the namespace is an escape hatch,
    not a default path.
+
+### Background daemons: the systemd service path (service-hosted)
+
+A wrapper-launched grant (allowlist, `inet` shim) is for foreground apps
+you launch and quit yourself (e.g. `opencode`, qBittorrent GUI). An
+always-on headless daemon belongs on the service-hosted path instead: a
+root-owned systemd system unit with
+`NetworkNamespacePath=/run/netns/internet-netns` (+ `After=`/`BindsTo=`)
+joins the existing namespace — it creates nothing itself and bypasses
+the exec allowlist, so its gate is the deployed unit file, frozen like
+the allowlist while locked. One app, one path: never also grant a
+service-hosted binary in the allowlist (two entry points, single-instance
+conflicts). Service-hosted requires a system unit (user units imply
+`PrivateUsers=` caveats), has no TTY/session environment, and is a
+singleton per unit. Skeleton + deploy steps:
+`docs/ark/ark-user-guide.md` "Background services in the namespace". No
+app uses this path yet (2026-12-16) — parked in backlog 022.
 
 ### Why `podman` is not granted
 
