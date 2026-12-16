@@ -29,10 +29,14 @@ else
     nl_status="Disabled"
 fi
 
+# --- Keyboard layout status (external keyboard) ---
+kb_label=$(~/.config/waybar/scripts/keyboard-layout.py label 2>/dev/null || echo "unknown")
+
 # --- Build menu ---
 entries=()
 entries+=("${pp_icon} Power Profile: ${pp_profile}")
 entries+=("${nl_icon} Night Light: ${nl_status}")
+entries+=("󰌌 Keyboard: ${kb_label}")
 entries+=("󰹑 Screenshot")
 entries+=("⏻ Power")
 
@@ -56,6 +60,9 @@ case "$chosen" in
     *"Night Light"*)
         pkill -USR2 -f wlsunset-notify.py 2>/dev/null || \
             ~/.config/sway/scripts/wlsunset-notify.py &
+        ;;
+    *"Keyboard"*)
+        ~/.config/waybar/scripts/keyboard-layout.py menu
         ;;
     *"Screenshot"*)
         subchosen=$(printf '%s\n' "Region" "Fullscreen" "Clipboard" | \

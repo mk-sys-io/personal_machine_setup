@@ -45,6 +45,20 @@ input type:keyboard {
     repeat_rate 50
 }
 
+# External keyboard: Arabic (AZERTY) by default, French switchable via the
+# rofi keyboard-layout selector (in the Waybar system menu). The
+# identifier-specific block takes
+# precedence over type:keyboard above; the built-in keyboard is unaffected
+# and always stays French. Keep the identifier in sync with PINNED_ID in
+# ~/.config/waybar/scripts/keyboard-layout.py.
+input "49396:432:USB_usb_keyboard" {
+    xkb_layout "ara,fr"
+    xkb_variant "azerty,"
+    xkb_numlock enabled
+    repeat_delay 300
+    repeat_rate 50
+}
+
 exec_always numlockwl --on
 
 ### Blue light filter — see wlsunset-notify.py for temperature/time config
