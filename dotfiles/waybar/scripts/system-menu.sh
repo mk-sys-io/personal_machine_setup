@@ -41,7 +41,7 @@ entries+=("󰹑 Screenshot")
 entries+=("⏻ Power")
 
 chosen=$(printf '%s\n' "${entries[@]}" | \
-    rofi -dmenu -i -p "System" -theme "$ROFI_THEME")
+    rofi -dmenu -i -p "System" -theme "$ROFI_THEME" -theme-str 'listview { columns: 1; }')
 
 [ -z "$chosen" ] && exit 0
 
@@ -49,7 +49,7 @@ chosen=$(printf '%s\n' "${entries[@]}" | \
 case "$chosen" in
     *"Power Profile"*)
         subchosen=$(printf '%s\n' "  performance" "  balanced" "  power-saver" | \
-            rofi -dmenu -i -p "Power Profile" -theme "$ROFI_THEME")
+            rofi -dmenu -i -p "Power Profile" -theme "$ROFI_THEME" -theme-str 'listview { columns: 1; }')
         [ -z "$subchosen" ] && exit 0
         case "$subchosen" in
             *"performance") sudo powerprofilesctl set performance ;;
@@ -66,7 +66,7 @@ case "$chosen" in
         ;;
     *"Screenshot"*)
         subchosen=$(printf '%s\n' "Region" "Fullscreen" "Clipboard" | \
-            rofi -dmenu -i -p "Screenshot" -theme "$ROFI_THEME")
+            rofi -dmenu -i -p "Screenshot" -theme "$ROFI_THEME" -theme-str 'listview { columns: 1; }')
         [ -z "$subchosen" ] && exit 0
         case "$subchosen" in
             "Region") ~/.config/sway/scripts/screenshot region ;;

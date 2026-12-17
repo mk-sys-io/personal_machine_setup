@@ -167,7 +167,17 @@ def label() -> int:
 
 def rofi_choose(prompt: str, entries: list[str]) -> str | None:
     res = subprocess.run(
-        ["rofi", "-dmenu", "-i", "-p", prompt, "-theme", ROFI_THEME],
+        [
+            "rofi",
+            "-dmenu",
+            "-i",
+            "-p",
+            prompt,
+            "-theme",
+            ROFI_THEME,
+            "-theme-str",
+            "listview { columns: 1; }",
+        ],
         input="\n".join(entries) + "\n",
         capture_output=True,
         text=True,
