@@ -95,16 +95,18 @@ SWAYSOCK=${SWAYSOCK:-$(ls /tmp/sway-ipc."$(id -u)".*.sock 2>/dev/null | head -1)
 export SWAYSOCK
 "$HOME/.cargo/bin/wayland-pipewire-idle-inhibit" &
 
-## Idle management (dim, lock, DPMS, suspend) — timeouts gated by
-## keep-alive.sh (flag in $XDG_RUNTIME_DIR); before-sleep stays ungated
-## so lid/manual suspend still locks while keep-alive is ON, and
-## after-resume clears the flag on ANY resume (lid/key/direct/menu).
-## DPMS/suspend use gate-dl: additionally suppressed while downloading
-## (browser .crdownload, curl/wget/yt-dlp, qBittorrent downloading lock)
+## Idle management (dim, lock, DPMS, suspend). Dim (90s) and lock
+## (180s) always fire: app idle inhibitors may still pause them, but
+## keep-alive never does. Keep-alive (flag in $XDG_RUNTIME_DIR) gates
+## only DPMS/suspend via gate-dl, which also suppresses while
+## downloading (browser .crdownload, curl/wget/yt-dlp, qBittorrent
+## downloading lock). before-sleep stays ungated so lid/manual suspend
+## still locks, and after-resume clears the flag on ANY resume
+## (lid/key/direct/menu).
 swayidle -w \
-    timeout 90   "$HOME/.config/sway/scripts/keep-alive.sh gate '$HOME/.config/sway/scripts/brightness-dim.sh dim'" \
+    timeout 90   "$HOME/.config/sway/scripts/brightness-dim.sh dim" \
                    resume "$HOME/.config/sway/scripts/brightness-dim.sh restore" \
-    timeout 180  "$HOME/.config/sway/scripts/keep-alive.sh gate 'pidof gtklock || gtklock -d'" \
+    timeout 180  "pidof gtklock || gtklock -d" \
     timeout 300  "$HOME/.config/sway/scripts/keep-alive.sh gate-dl 'swaymsg \"output * dpms off\"'" \
                    resume 'swaymsg "output * dpms on"' \
     timeout 600  "$HOME/.config/sway/scripts/keep-alive.sh gate-dl 'sudo systemctl suspend'" \

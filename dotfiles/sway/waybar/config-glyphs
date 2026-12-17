@@ -9,7 +9,7 @@
 
     "modules-left": ["sway/workspaces", "custom/sep", "custom/music", "group/music"],
     "modules-center": ["clock#date", "custom/sep", "clock#time"],
-    "modules-right": ["custom/menu", "custom/sep", "custom/hw-mon", "custom/sep", "pulseaudio", "custom/sep", "backlight", "custom/sep", "network", "custom/sep", "battery", "custom/sep", "custom/numlock", "custom/notification", "tray"],
+    "modules-right": ["custom/menu", "custom/sep", "custom/hw-mon", "custom/sep", "pulseaudio", "custom/sep", "backlight", "custom/sep", "network", "custom/sep", "battery", "custom/sep", "custom/numlock", "custom/keep-alive", "custom/notification", "tray"],
 
     "sway/workspaces": {
         "disable-scroll": false,
@@ -149,6 +149,14 @@
         "return-type": "json",
         "interval": 1,
         "tooltip": false
+    },
+
+    "custom/keep-alive": {
+        "exec": "~/.config/waybar/scripts/keep-alive-status.sh",
+        "return-type": "json",
+        "interval": 1,
+        "tooltip": true,
+        "on-click": "~/.config/sway/scripts/keep-alive.sh toggle"
     },
 
     "custom/notification": {

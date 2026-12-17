@@ -211,4 +211,19 @@ window#waybar > box {
     padding: 0;
 }
 
+/* Keep Alive indicator (visible only while ON) */
+#custom-keep-alive {
+    padding: 0 8px;
+    transition: color 200ms ease-in-out, padding 200ms ease-in-out;
+}
+
+#custom-keep-alive.on {
+    color: @primary;
+}
+
+#custom-keep-alive.off {
+    color: transparent;
+    padding: 0;
+}
+
 

@@ -2,17 +2,25 @@
 
 Status: manual Keep Alive shipped in `697b90c`; download-aware gating
 implemented and deployed 2026-12-17 (qBittorrent's inhibitor lock is
-confirmed at its next run with a downloading torrent).
+confirmed at its next run with a downloading torrent). Dim (90s) and
+lock (180s) were ungated from Keep Alive on 2026-12-17: they always
+fire on schedule.
 
 ## Decision
 
 - Manual suppression is a flag file in `$XDG_RUNTIME_DIR`, checked by
-  the swayidle timeout commands in `dotfiles/sway/scripts/autostart.sh`
-  via `keep-alive.sh gate`. Any resume clears it (`after-resume`
-  calls `keep-alive.sh off`), so auto-suspend returns after any wake.
-- Automatic download detection uses the sibling `gate-dl` and gates
+  the swayidle DPMS (300s) and suspend (600s) commands in
+  `dotfiles/sway/scripts/autostart.sh` via `keep-alive.sh gate-dl`.
+  Dim (90s) and lock (180s) are never gated. Any resume clears it
+  (`after-resume` calls `keep-alive.sh off`), so auto-suspend returns
+  after any wake.
+- Automatic download detection uses the same `gate-dl` and gates
   **only** the 300s DPMS-off and 600s suspend timeouts. Dim (90s) and
-  lock (180s) still happen on schedule during downloads.
+  lock (180s) always happen on schedule, downloads or not.
+- Keep Alive means "keep the machine available", not "keep the screen
+  unlocked": the screen still dims and locks while it is ON. DPMS-off
+  stays suppressed after the lock, so the lock screen remains lit until
+  activity or unlock.
 - A download is any of: a `*.crdownload` under `~/Downloads`
   (Brave/Chrome), a running `curl`/`wget`/`yt-dlp` process, or
   qBittorrent holding its logind sleep lock. Detector errors fail
@@ -47,6 +55,27 @@ confirmed at its next run with a downloading torrent).
   heavy. Full `qBittorrent.conf` overwrite — clobbers runtime-owned
   keys. Force-overwrite merge — would undo later GUI choices.
 
+## Idle inhibitors (not bypassed)
+
+Dim and lock can still be paused by app-level idle inhibitors. This is
+deliberate and separate from Keep Alive:
+
+- Sway honours Wayland idle-inhibit requests and calls
+  `wlr_idle_notifier_v1_set_inhibited`
+  (`sway/desktop/idle_inhibit_v1.c` in sway 1.10.1), so all swayidle
+  timeouts stop while one is held.
+- swayidle 1.8.0 disables all timeouts while logind reports an idle
+  inhibitor (`main.c`: `get_logind_idle_inhibit`, `disable_timeouts`).
+  A `sleep` inhibitor (qBittorrent) does not match.
+- `wayland-pipewire-idle-inhibit` (Wayland backend,
+  `dotfiles/wayland-pipewire-idle-inhibit/config.toml`) holds one
+  whenever any audio plays through PipeWire.
+
+Bypassing these would need input-idle notifications (`ext-idle-notify-v1`
+v2 `get_input_idle_notification` ignores inhibitors), removing the
+inhibitor apps, or patching sway. All have the same cost: video
+playback would dim and lock the screen.
+
 ## Suspend while downloading (any mode)
 
 - qBittorrent holds its logind sleep lock while any torrent is
@@ -70,6 +99,9 @@ confirmed at its next run with a downloading torrent).
 
 ## Accepted costs
 
+- Keep Alive ON no longer prevents dim/lock: a long media-free task
+  still locks at 180s, and the lock screen stays lit because DPMS-off
+  remains suppressed.
 - The polkit exemption lets any user process block sleep (and, via
   the imply chain, idle) via `systemd-inhibit --what=sleep`.
 - A paused browser download's leftover `.crdownload` blocks
@@ -91,5 +123,7 @@ make dotfiles               # seed/merge qBittorrent policy keys
 ## Revisit if
 
 Polkit posture changes, qBittorrent drops the built-in inhibitor or
-its localhost-free equivalents, `aria2c` becomes a regular tool, or
-browser downloads move out of `~/Downloads` by default.
+its localhost-free equivalents, `aria2c` becomes a regular tool,
+browser downloads move out of `~/Downloads` by default, or the
+idle-inhibitor policy changes (for example, video playback should no
+longer protect the screen).

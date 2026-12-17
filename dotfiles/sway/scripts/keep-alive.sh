@@ -1,20 +1,20 @@
 #!/bin/bash
-# keep-alive.sh — suppress swayidle's idle timeouts while ON
+# keep-alive.sh — suppress swayidle's DPMS/suspend timeouts while ON
 #
 # Usage:
 #   keep-alive.sh [toggle]   Flip state (default), notify on change
 #   keep-alive.sh on|off     Force state, notify only on change
 #   keep-alive.sh status     Print ON or OFF (power menu label)
-#   keep-alive.sh gate CMD   Run shell-string CMD only while OFF (swayidle hook)
-#   keep-alive.sh gate-dl CMD  Like gate, plus suppress while a download
-#                              is detected (DPMS/suspend hooks only)
+#   keep-alive.sh gate-dl CMD  Run shell-string CMD unless Keep Alive is
+#                              ON or a download is detected (swayidle hook
+#                              for the DPMS/suspend timeouts only; the dim
+#                              and lock timeouts are never gated)
 #
 # State is the flag file $XDG_RUNTIME_DIR/keep-alive: it survives sway
 # reload, and vanishes at logout/reboot (per-session tmpfs) with no
-# cleanup. autostart.sh wraps swayidle timeout commands in `gate` /
-# `gate-dl`
-# and calls `off` from after-resume, so ANY resume (lid, sleep key,
-# hibernate, direct or menu suspend) clears the flag; before-sleep
+# cleanup. autostart.sh wraps only the DPMS/suspend timeouts in
+# `gate-dl` and calls `off` from after-resume, so ANY resume (lid, sleep
+# key, hibernate, direct or menu suspend) clears the flag; before-sleep
 # stays ungated so lid/manual suspend still locks while ON. Manual
 # suspend paths deliberately do NOT clear the flag themselves: a
 # failed suspend then leaves state unchanged (callers notify).
@@ -31,7 +31,7 @@ RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 FLAG="${RUNTIME_DIR}/keep-alive"
 
 usage() {
-	echo "Usage: keep-alive.sh [toggle|on|off|status|gate CMD|gate-dl CMD]" >&2
+	echo "Usage: keep-alive.sh [toggle|on|off|status|gate-dl CMD]" >&2
 }
 
 export NLOG_TRIGGER_JSON='{"mode":"manual","invoker":"script-chain","unit":null}'
@@ -96,12 +96,12 @@ set_state() {
 		fi
 		notify_log_send -a keep-alive -t 3000 -u low \
 			"Keep Alive: ON" \
-			"Auto dim/lock/suspend disabled until toggled off, any suspend/resume, or reboot" || true
+			"DPMS and suspend paused; screen still dims and locks (until toggled off, any suspend/resume, or reboot)" || true
 	else
 		turn_off
 		notify_log_send -a keep-alive -t 3000 -u low \
 			"Keep Alive: OFF" \
-			"Auto dim/lock/suspend resumed" || true
+			"DPMS and suspend resumed" || true
 	fi
 }
 
@@ -157,11 +157,6 @@ case "${1:-toggle}" in
 	off) set_state off || exit 1 ;;
 	status)
 		if [ -f "${FLAG}" ]; then echo "ON"; else echo "OFF"; fi
-		;;
-	gate)
-		[ $# -eq 2 ] || { usage; exit 2; }
-		[ -f "${FLAG}" ] && exit 0
-		exec /bin/sh -c "$2"
 		;;
 	gate-dl)
 		[ $# -eq 2 ] || { usage; exit 2; }
