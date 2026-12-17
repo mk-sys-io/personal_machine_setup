@@ -11,6 +11,15 @@ polkit.addRule(function(action, subject) {
         if (action.id.indexOf("org.freedesktop.NetworkManager.") == 0) {
             return;
         }
+        // Allow qBittorrent's built-in sleep inhibitor while downloading
+        // (PreventFromSuspendWhenDownloading). Matches only the sleep
+        // action; polkit's imply chain (inhibit-block-sleep implies
+        // inhibit-block-idle) grants idle inhibitors as a consequence.
+        // Shutdown/reboot inhibitors stay denied below.
+        if (subject.local && subject.active &&
+            action.id == "org.freedesktop.login1.inhibit-block-sleep") {
+            return polkit.Result.YES;
+        }
         return polkit.Result.NO;
     }
 });

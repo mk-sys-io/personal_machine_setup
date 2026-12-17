@@ -98,14 +98,16 @@ export SWAYSOCK
 ## Idle management (dim, lock, DPMS, suspend) — timeouts gated by
 ## keep-alive.sh (flag in $XDG_RUNTIME_DIR); before-sleep stays ungated
 ## so lid/manual suspend still locks while keep-alive is ON, and
-## after-resume clears the flag on ANY resume (lid/key/direct/menu)
+## after-resume clears the flag on ANY resume (lid/key/direct/menu).
+## DPMS/suspend use gate-dl: additionally suppressed while downloading
+## (browser .crdownload, curl/wget/yt-dlp, qBittorrent downloading lock)
 swayidle -w \
     timeout 90   "$HOME/.config/sway/scripts/keep-alive.sh gate '$HOME/.config/sway/scripts/brightness-dim.sh dim'" \
                    resume "$HOME/.config/sway/scripts/brightness-dim.sh restore" \
     timeout 180  "$HOME/.config/sway/scripts/keep-alive.sh gate 'pidof gtklock || gtklock -d'" \
-    timeout 300  "$HOME/.config/sway/scripts/keep-alive.sh gate 'swaymsg \"output * dpms off\"'" \
+    timeout 300  "$HOME/.config/sway/scripts/keep-alive.sh gate-dl 'swaymsg \"output * dpms off\"'" \
                    resume 'swaymsg "output * dpms on"' \
-    timeout 600  "$HOME/.config/sway/scripts/keep-alive.sh gate 'sudo systemctl suspend'" \
+    timeout 600  "$HOME/.config/sway/scripts/keep-alive.sh gate-dl 'sudo systemctl suspend'" \
     before-sleep 'pidof gtklock || gtklock -d' \
     after-resume "$HOME/.config/sway/scripts/keep-alive.sh off; swaymsg \"output * enable\"" &
 

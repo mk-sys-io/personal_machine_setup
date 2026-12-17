@@ -100,11 +100,33 @@ dotfiles: clean-stale
 	@[ -n "$(OBSIDIAN_VAULT_PATH)" ] || { echo "OBSIDIAN_VAULT_PATH empty, aborting"; exit 1; }
 	mkdir -p "$(OBSIDIAN_VAULT_PATH)/.obsidian"
 	[ -d "dotfiles/obsidian" ] && cp dotfiles/obsidian/* "$(OBSIDIAN_VAULT_PATH)/.obsidian/"
-	# qbittorrent — seed-only-if-absent config (app owns the file afterwards)
-	@if [ ! -e "$(DEPLOY_DIR)/qbittorrent/qBittorrent.conf" ]; then \
-		mkdir -p $(DEPLOY_DIR)/qbittorrent; \
-		cp dotfiles/qbittorrent/qBittorrent.conf $(DEPLOY_DIR)/qbittorrent/qBittorrent.conf; \
+	# qbittorrent — policy keys seeded/merged into the real config dir
+	# (app owns the file afterwards: merge-if-absent only, never
+	# overwrite a present value; skipped while qBittorrent runs
+	# because the running app rewrites the conf on exit)
+	@qconf="$(DEPLOY_DIR)/qBittorrent/qBittorrent.conf"; \
+	if pgrep -x qbittorrent >/dev/null 2>&1; then \
+		echo "qbittorrent: running — skipping config seed/merge (close qBittorrent, re-run make dotfiles)"; \
+	elif [ ! -e "$$qconf" ]; then \
+		mkdir -p "$$(dirname "$$qconf")"; \
+		cp dotfiles/qbittorrent/qBittorrent.conf "$$qconf"; \
 		echo "qbittorrent: seeded default config (first run only)"; \
+	else \
+		section=""; \
+		while IFS= read -r line || [ -n "$$line" ]; do \
+			case "$$line" in \
+				\[*\]) section="$${line#\[}"; section="$${section%\]}"; continue ;; \
+				*=*) key="$${line%%=*}"; \
+					if ! SEC="$$section" KEY="$$key" awk 'BEGIN{cur=""} /^\[/{cur=substr($$0,2,length($$0)-2)} cur==ENVIRON["SEC"] && index($$0,ENVIRON["KEY"]"=")==1 {found=1} END{exit(found?0:1)}' "$$qconf"; then \
+						if grep -qxF "[$$section]" "$$qconf"; then \
+							SEC="[$$section]" NEWLINE="$$line" awk 'BEGIN{done=0} {print} $$0==ENVIRON["SEC"] && !done {print ENVIRON["NEWLINE"]; done=1}' "$$qconf" > "$$qconf.tmp" && cat "$$qconf.tmp" > "$$qconf" && rm -f "$$qconf.tmp"; \
+						else \
+							printf '\n[%s]\n%s\n' "$$section" "$$line" >> "$$qconf"; \
+						fi; \
+						echo "qbittorrent: merged missing policy key [$$section] $$key"; \
+					fi ;; \
+			esac; \
+		done < dotfiles/qbittorrent/qBittorrent.conf; \
 	fi
 	@echo "Dotfiles deployed."
 
