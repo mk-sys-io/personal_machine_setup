@@ -10,11 +10,13 @@
 # Usage: power.sh
 #
 # Shutdown/Reboot path (verified 2026-10-13, do not "simplify"): calls
-# graceful-close.sh DIRECTLY — no systemd-inhibit wrapper (logind denies
-# Inhibit() box-wide; login1.inhibit isn't even a polkit action) and no
-# loginctl attempt (CanReboot=no despite active session — deny rule in the
-# unreadable /etc/polkit-1/rules.d/). The final power action rides the Ark
-# POWER NOPASSWD allowlist (etc/ark/sudoers.d/00-base) via sudo systemctl.
+# graceful-close.sh DIRECTLY, with no loginctl attempt (CanReboot=no
+# despite active session). logind Inhibit() is permitted for this user
+# only for sleep/idle via the polkit exemption in
+# etc/ark/polkit/99-ark-polkit.rules (see docs/keep-alive.md);
+# shutdown/reboot inhibitors remain denied. The final power action
+# rides the Ark POWER NOPASSWD allowlist (etc/ark/sudoers.d/00-base)
+# via sudo systemctl.
 
 ROFI_THEME="$HOME/.config/sway/rofi/power.rasi"
 

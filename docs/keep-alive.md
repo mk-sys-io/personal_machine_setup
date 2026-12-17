@@ -28,7 +28,8 @@ confirmed at its next run with a downloading torrent).
 
 ## Why
 
-- Ark's polkit rule denies user logind `Inhibit()` calls box-wide, so
+- Ark's polkit rule denied user logind `Inhibit()` calls box-wide
+  before this change, so
   inhibitor locks alone cannot implement this — and qBittorrent's
   built-in *sleep* lock does not stop swayidle's DPMS timeout anyway.
   Hence: gate at the swayidle command level, let qBittorrent's lock
@@ -46,11 +47,29 @@ confirmed at its next run with a downloading torrent).
   heavy. Full `qBittorrent.conf` overwrite — clobbers runtime-owned
   keys. Force-overwrite merge — would undo later GUI choices.
 
+## Suspend while downloading (any mode)
+
+- qBittorrent holds its logind sleep lock while any torrent is
+  unfinished and not paused (state-based, includes 0 B/s stalled
+  torrents, rechecked ~60s). While held, manual Suspend is refused by
+  logind (systemd 257 binds `block` locks for privileged callers too)
+  and `gate-dl` suppresses DPMS/suspend. Escapes: pause or close
+  qBittorrent, or close the lid (`LidSwitchIgnoreInhibited` defaults
+  to `yes`, no local override). A stalled torrent can hold the lock
+  indefinitely; the gate cannot release it.
+- Ark focused mode does not break qBittorrent: it is a sanctioned
+  netns app (`etc/ark/netns-exec-allowlist.txt`) and focused mode only
+  freezes the allowlist. Tighter DNS/network filtering can make stalls
+  more likely, but the lock behaviour is identical in every mode.
+- The polkit sleep exemption is not mode-aware: in focused/locked mode
+  own-user processes can still hold sleep inhibitors and, via the
+  imply chain, idle inhibitors (which also suppress the 180s lock).
+  Shutdown/reboot inhibitors remain denied. Ark's timelock uses
+  CLOCK_BOOTTIME, so suspended time counts whether or not suspend is
+  delayed.
+
 ## Accepted costs
 
-- While qBittorrent is downloading, manual `sudo systemctl suspend`
-  is refused by its sleep lock (existing failure notification
-  explains); lid-close still suspends.
 - The polkit exemption lets any user process block sleep (and, via
   the imply chain, idle) via `systemd-inhibit --what=sleep`.
 - A paused browser download's leftover `.crdownload` blocks
