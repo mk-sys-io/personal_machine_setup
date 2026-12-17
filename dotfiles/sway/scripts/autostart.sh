@@ -95,16 +95,19 @@ SWAYSOCK=${SWAYSOCK:-$(ls /tmp/sway-ipc."$(id -u)".*.sock 2>/dev/null | head -1)
 export SWAYSOCK
 "$HOME/.cargo/bin/wayland-pipewire-idle-inhibit" &
 
-## Idle management (dim, lock, DPMS, suspend)
+## Idle management (dim, lock, DPMS, suspend) — timeouts gated by
+## keep-alive.sh (flag in $XDG_RUNTIME_DIR); before-sleep stays ungated
+## so lid/manual suspend still locks while keep-alive is ON, and
+## after-resume clears the flag on ANY resume (lid/key/direct/menu)
 swayidle -w \
-    timeout 90   "$HOME/.config/sway/scripts/brightness-dim.sh dim" \
+    timeout 90   "$HOME/.config/sway/scripts/keep-alive.sh gate '$HOME/.config/sway/scripts/brightness-dim.sh dim'" \
                    resume "$HOME/.config/sway/scripts/brightness-dim.sh restore" \
-    timeout 180  'pidof gtklock || gtklock -d' \
-    timeout 300  'swaymsg "output * dpms off"' \
+    timeout 180  "$HOME/.config/sway/scripts/keep-alive.sh gate 'pidof gtklock || gtklock -d'" \
+    timeout 300  "$HOME/.config/sway/scripts/keep-alive.sh gate 'swaymsg \"output * dpms off\"'" \
                    resume 'swaymsg "output * dpms on"' \
-    timeout 600  'sudo systemctl suspend' \
+    timeout 600  "$HOME/.config/sway/scripts/keep-alive.sh gate 'sudo systemctl suspend'" \
     before-sleep 'pidof gtklock || gtklock -d' \
-    after-resume 'swaymsg "output * enable"' &
+    after-resume "$HOME/.config/sway/scripts/keep-alive.sh off; swaymsg \"output * enable\"" &
 
 ## Bluetooth
 ## Note: BT starts off at every boot — the radio stays soft-blocked

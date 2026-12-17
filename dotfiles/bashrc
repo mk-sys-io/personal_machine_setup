@@ -19,7 +19,7 @@ shopt -s checkwinsize
 alias docker="podman"
 alias reboot='sudo systemctl reboot'
 alias poweroff='sudo systemctl poweroff'
-alias suspend='gtklock & sleep 1 && sudo systemctl suspend'
+alias suspend='gtklock & sleep 1 && sudo systemctl suspend || notify-send -a keep-alive -t 5000 -u critical "Suspend failed" "Keep Alive state unchanged"'
 alias rm='rm -I'
 alias ark='sudo /usr/local/bin/ark'
 alias rfkill='/usr/sbin/rfkill'

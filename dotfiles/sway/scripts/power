@@ -18,6 +18,15 @@
 
 ROFI_THEME="$HOME/.config/sway/rofi/power.rasi"
 
+export NLOG_TRIGGER_JSON='{"mode":"manual","invoker":"script-chain","unit":null}'
+notify_log_send() {
+    if command -v notify-log-send >/dev/null 2>&1; then
+        notify-log-send "$@"
+    else
+        /usr/bin/notify-send "$@"
+    fi
+}
+
 confirm_action() {
     local action="$1"
     chosen=$(printf '%s\n' "[No]" "Yes" | \
@@ -25,13 +34,17 @@ confirm_action() {
     [[ "$chosen" == "Yes" ]]
 }
 
-chosen=$(printf '%s\n' "Lock" "[Cancel]" "Logout" "Suspend" "Shutdown" "Reboot" | \
+ka_state=$("$HOME/.config/sway/scripts/keep-alive.sh" status 2>/dev/null || echo "OFF")
+
+chosen=$(printf '%s\n' "Lock" "[Cancel]" "Logout" "Keep Alive: $ka_state" "Suspend" "Shutdown" "Reboot" | \
     rofi -dmenu -i -p "Power Menu" -theme "$ROFI_THEME")
 
 case "$chosen" in
     "Lock") gtklock ;;
     "Logout") confirm_action "Logout" && pkill sway ;;
-    "Suspend") confirm_action "Suspend" && { gtklock & sleep 1 && sudo systemctl suspend; } ;;
+    *"Keep Alive: OFF"*) "$HOME/.config/sway/scripts/keep-alive.sh" on ;;
+    *"Keep Alive: ON"*) "$HOME/.config/sway/scripts/keep-alive.sh" off ;;
+    "Suspend") confirm_action "Suspend" && { gtklock & sleep 1; sudo systemctl suspend || notify_log_send -a keep-alive -t 5000 -u critical "Suspend failed" "Keep Alive state unchanged" || true; } ;;
     "Shutdown") confirm_action "Shutdown" && "$HOME/.config/sway/scripts/graceful-close.sh" poweroff ;;
     "Reboot") confirm_action "Reboot" && "$HOME/.config/sway/scripts/graceful-close.sh" reboot ;;
     *) exit 0 ;;
