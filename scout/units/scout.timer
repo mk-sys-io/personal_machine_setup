@@ -1,9 +1,9 @@
 [Unit]
-Description=Scout timer (every 24h)
+Description=Scout timer (every 2h)
 
 [Timer]
 OnBootSec=5min
-OnUnitActiveSec=24h
+OnUnitActiveSec=2h
 Persistent=yes
 
 [Install]

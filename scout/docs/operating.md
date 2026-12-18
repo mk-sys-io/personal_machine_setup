@@ -145,6 +145,8 @@ systemctl --user list-timers scout.timer
 systemctl --user status scout-reloader.path
 ```
 
+Upstream catalogs are polled every 2h (`OnUnitActiveSec` in `scout/units/scout.timer`); `scout-reloader.path` only watches local config edits, so a rotating free roster can be stale for up to the timer interval.
+
 ### 0.7 Verify a model end-to-end
 
 ```

@@ -148,7 +148,7 @@
     },
     "explore": {
       "mode": "subagent",
-      "model": "opencode/muse-ember-1.1-free#max",
+      "model": "opencode/subq-savant-1.4-free#max",
       "permissions": [
         { "action": "external_directory", "resource": "*", "effect": "allow" },
         { "action": "external_directory", "resource": "/tmp", "effect": "deny" },
@@ -161,7 +161,7 @@
     },
     "general": {
       "mode": "subagent",
-      "model": "opencode/muse-ember-1.1-free#max",
+      "model": "opencode/subq-savant-1.4-free#max",
       "permissions": [
         { "action": "external_directory", "resource": "*", "effect": "allow" },
         { "action": "external_directory", "resource": "/tmp", "effect": "deny" },
@@ -230,25 +230,26 @@
     },
     // Custom provider ID is required because `policies` keys off the provider
     // ID: a provider named `nano-gpt` would also be denied. This block is
-    // the only NanoGPT model exposed in `/models`.
-    "nano-gpt-morph": {
+    // the only NanoGPT model exposed in `/models`; the request body pins the
+    // route to DeepInfra (FP8, US) so it never silently falls back upstream.
+    "nano-gpt-deepinfra": {
       "package": "aisdk:@ai-sdk/openai-compatible",
-      "name": "NanoGPT Morph",
+      "name": "NanoGPT DeepInfra",
       "settings": {
         "baseURL": "https://api.nano-gpt.com/api/v1"
       },
       "models": {
-        "deepseek/deepseek-v4.1-flash-1017:thinking": {
-          "name": "DeepSeek V4.1 Flash 1017 Thinking",
+        "deepseek/deepseek-v4.1-flash-1214": {
+          "name": "DeepSeek V4.1 Flash 1214 (DeepInfra)",
           "limit": {
             "context": 1048576,
             "input": 1048576,
-            "output": 393216
+            "output": 262144
           },
           "cost": {
-            "input": 0.06195,
-            "output": 0.546,
-            "cache_read": 0.00525
+            "input": 0.1029,
+            "output": 0.3087,
+            "cache_read": 0.003087
           },
           "settings": {
             "reasoningEffort": "high"
@@ -285,7 +286,7 @@
           ],
           "body": {
             "provider": {
-              "only": ["morph"],
+              "only": ["deepinfra"],
               "allow_fallbacks": false,
               "quantizations": ["fp8"]
             }
