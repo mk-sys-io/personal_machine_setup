@@ -3,8 +3,7 @@
 status: assessment · no decision locked · created 2026-11-03
 review-by: 2027-05-03 · effort: L · urgency: soon
 
-Scope
-------
+## Scope
 
 Context document, not an implementation plan. Distills the 2026-11-03
 debugging session into a state-of-the-system assessment with observations,
@@ -13,8 +12,7 @@ future agent or human to pick the stream up. Companion doc (temporary debug
 system + dismantling runbook): `docs/notification-debugging.md`. Task entry:
 019 in `docs/backlog/backlog.md`.
 
-Origin
-------
+## Origin
 
 For a single fix, the 2026-11-03 debug session surfaced two independent
 notification faults operating against the same background:
@@ -27,8 +25,7 @@ the underlying action (power off adapter, shift gamma, poll battery) always
 succeeded. Hypothesis: producers integrate with the notification stack in
 arbitrary ways; integration, not the transport, is the failure surface.
 
-Bug receipts (from the debug system's own day files + subagent audits)
-----------------------------------------------------------------------
+## Bug receipts (from the debug system's own day files + subagent audits)
 
 | Bug | Root cause | Status |
 |---|---|---|
@@ -42,8 +39,7 @@ Bug receipts (from the debug system's own day files + subagent audits)
 | Reconciler noise | suppressed attempts flagged as `missing_fire`; one observed fire produced 26 `unknown_fire` records (no dedup) | open |
 | 2026-11-02 17:00 fired at 16:00:00.186Z (exact) but with no `attempt` record | sway-session PATH also lacks `~/.local/bin`; `shutil.which` fell back to raw notify-send; only the D-Bus observer saw it | open (same PATH class) |
 
-Integration-pattern audit (2026-11-03)
---------------------------------------
+## Integration-pattern audit (2026-11-03)
 
 - Helper resolution: three idioms coexist — `command -v notify-log-send` shim ×7,
   absolute-path `[ -x ]` ×2, `shutil.which... or /usr/bin/notify-send` ×2.
@@ -60,9 +56,7 @@ Integration-pattern audit (2026-11-03)
   2026-06-25). The sand is entirely producer-side. Every bug above is an
   integration bug, not an action-path bug.
 
-Ecosystem survey (verified: fetched man pages / wiki / READMEs / GitHub API,
-2026-11-03; websearch unavailable — HTTP 402 — links verified by direct fetch)
-----------------------------------------------------------------------------
+## Ecosystem survey (verified: fetched man pages / wiki / READMEs / GitHub API, 2026-11-03; websearch unavailable — HTTP 402 — links verified by direct fetch)
 
 Already solved upstream (candidates: adopt):
 
@@ -91,8 +85,7 @@ Genuinely niche (no maintained OSS found; keep custom):
   swaync/mako/dunst at all (verified by the same absence sweep). The
   build-your-own-logging decision was sound; only the placement was wrong.
 
-Daemon-side choke point that already exists
---------------------------------------------
+## Daemon-side choke point that already exists
 
 swaync `scripts` config hook with no matchers and `run-on: "receive"` runs for
 EVERY incoming notification regardless of suppression/DND/inhibition, with
@@ -109,8 +102,7 @@ daemon-owner events, no close signals — the D-Bus `BecomeMonitor` observer
 covers those); no `NotificationClosed` on popup expiry (documented in
 `docs/notification-debugging.md`).
 
-Assessment
-----------
+## Assessment
 
 - A full custom broker (own send API, intercepting all notifications) is NOT
   recommended: re-implements a maintained spec surface, no upstream fixes
@@ -128,8 +120,7 @@ Assessment
   the temporary attempt-side machinery then dissolves per the dismantling
   runbook in `docs/notification-debugging.md`.
 
-Suggested final shape (order-of-work sketch, not a plan)
---------------------------------------------------------
+## Suggested final shape (order-of-work sketch, not a plan)
 
 1. swaync catch-all logger script + cutover of the temporary components.
 2. Thin `tools/notify` wrapper; migrate producers one by one.
@@ -138,8 +129,7 @@ Suggested final shape (order-of-work sketch, not a plan)
    dedup `unknown_fire` per (observed_rt, summary).
 5. Execute the `notification-debugging.md` dismantling once 1) is verified.
 
-Open decisions (must be taken before work starts)
----------------------------------------------------
+## Open decisions (must be taken before work starts)
 
 - PATH strategy: per-producer absolute paths (validated 2026-11-03) vs
   repairing the login-shell PATH itself (sway is spawned by `login`; the
@@ -151,8 +141,7 @@ Open decisions (must be taken before work starts)
 - Whether to keep the D-Bus `BecomeMonitor` observer alongside the swaync
   hook (recommended) or drop it entirely.
 
-Caveats and unverified claims
-------------------------------
+## Caveats and unverified claims
 
 - Websearch was down during research (HTTP 402); all ecosystem claims come
   from fetched ArchWiki/sway wiki/man pages/READMEs and GitHub API searches —

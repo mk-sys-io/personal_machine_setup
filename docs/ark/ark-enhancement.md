@@ -8,7 +8,7 @@ Known runtime contradictions: see [observations](observations.md).
 
 The current Ark model is a toggle:
 
-```
+```text
 unrestricted ──[ark enable]──> focused (sudo removed)
 focused ──[ark disable]──> unrestricted (sudo restored)
 ```
@@ -126,7 +126,7 @@ which bypasses dnsmasq and nftables port-53 drops entirely.
 
 ### Three Approaches to Close It
 
-**Approach 1: Block Known DoH Endpoints (nftables, immediate)**
+#### Approach 1: Block Known DoH Endpoints (nftables, immediate)
 
 Add nftables rules to drop TCP connections to known DoH providers:
 
@@ -141,7 +141,7 @@ tcp dport 443 ip daddr { 1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4,
 - Cons: Arms race — new providers appear; can be bypassed with obscure ones
 - Effort: Low — add rules to `nftables.conf.restricted`
 
-**Approach 2: systemd-resolved Allowlist Mode (nuclear)**
+#### Approach 2: systemd-resolved Allowlist Mode (nuclear)
 
 Replace dnsmasq with systemd-resolved in allowlist-only mode — only listed
 domains resolve, everything else returns NXDOMAIN.
@@ -155,7 +155,7 @@ domains resolve, everything else returns NXDOMAIN.
 
 ## Proposed Architecture
 
-```
+```text
 Layer 1: /etc/resolv.conf → 127.0.0.1 (dnsmasq)
   • immutable (chattr +i) — user can't change resolver
   • NetworkManager dns=none — NM can't overwrite
@@ -343,7 +343,7 @@ The `@includedir /etc/sudoers.d` directive loads files in lexical order,
 so zero-padded prefixes give each theme a stable slot (filenames must
 contain no `.` — sudo silently skips dotted names):
 
-```
+```text
 etc/ark/sudoers.d/00-base          # ALL Cmnd_Alias + Defaults + contract comments (no grants)
 etc/ark/sudoers.d/10-diagnostics   # read-only: status, is-active, logs, dmesg, nft list
 etc/ark/sudoers.d/20-system        # reboot, poweroff, suspend
@@ -457,7 +457,7 @@ failure aborts before anything goes live. One-time manual step:
 
 ### Dependency Order
 
-```
+```text
 Phase 1 (nftables DoH rules)
   ↓ no dependencies
 Phase 2 (AppArmor profiles)

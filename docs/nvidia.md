@@ -146,7 +146,7 @@ This affects all graphics-rendered applications:
 
 ### The rendering chain
 
-```
+```text
 Game (DX11/12)
     ↓
 DXVK (translates to Vulkan)
@@ -175,7 +175,7 @@ The install script (`lib/35-nvidia.sh`) deploys configs and builds kernel module
 via DKMS, but does not load them into the running kernel. A reboot is required
 after installation.
 
-```
+```text
 ┌─────────────────────────────────────────────┐
 │                  Sway (WM)                   │
 │              Renders on Intel                │

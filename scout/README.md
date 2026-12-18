@@ -11,7 +11,7 @@ Deploy: manual — `make scout` (not part of `make all` or install.py); see docs
 
 ## Architecture
 
-```
+```text
 scout/providers/*.yaml  --make scout-->  live copy (repo-truth sync; see Makefile)
         |                                    |
         v                                    v

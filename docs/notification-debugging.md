@@ -37,7 +37,7 @@ Deploy (from a clean checkout of the tag `diag/notification-logging-final`, or `
 2. `make dotfiles` — deploys `dotfiles/systemd/user/notify-*.service`/`*.timer` into `~/.config/systemd/user/` (the `systemd/` app dir is part of the app loop; `clean-stale` never sweeps `*.service`/`*.timer`).
 3. Reload sway (or reboot). `dotfiles/sway/config:82` runs `autostart.sh` via `exec_always`, so the marked activation block re-runs on every reload:
 
-   ```
+   ```bash
    ## notification-logging — temporary debug system (see docs/notification-debugging.md §9)
    mkdir -p "$HOME/.local/state"
    systemctl --user daemon-reload >/dev/null 2>&1 || true
@@ -53,7 +53,7 @@ Deploy (from a clean checkout of the tag `diag/notification-logging-final`, or `
 
 ## Data flow
 
-```
+```text
 producer ──► notify-log-send ──► attempt (env + PID chain + trigger + expected_at)
               │                      + notify-send … -p ──► D-Bus
               └──► send_result (exit code, latency, daemon ID)
@@ -85,7 +85,7 @@ producer ──► notify-log-send ──► attempt (env + PID chain + trigger 
 
 One JSONL per day at `~/.local/state/notify-debug/YYYY-MM-DD.jsonl`. Fixed envelope:
 
-```
+```text
 {ts, rt, mono, boot_id, kind, src, app, event_id, …}
 ```
 
@@ -135,21 +135,21 @@ Execution steps (run in order):
 
 1. Disable and stop the temporary units (keep `notify-health.service`):
 
-   ```
+   ```bash
    systemctl --user disable --now notify-observe.service notify-swaync-sub.service notify-reconcile.timer
    systemctl --user stop notify-reconcile.service 2>/dev/null || true
    ```
 
 2. Revert the instrumentation commit. It is a single commit, so it is a single revert:
 
-   ```
+   ```bash
    git revert bb8c8bf
    ```
 
    Expected to apply cleanly: only one instrumentation-era file (`dotfiles/sway/scripts/autostart.sh`) was touched again later (the service-wiring commit `f688b75`), and the hunks are disjoint (instrumentation edited the helper shim near the top and the system-monitors send line; service-wiring appended the enable loop). `tools/notify-log-send` was not touched after instrumentation. If a conflict does appear, resolve by keeping the service-wiring enable loop and dropping the instrumentation shim + call-site edits.
 3. Remove the activation block from `dotfiles/sway/scripts/autostart.sh` (lines 119–126). This block belongs to the service-wiring commit (`f688b75`), not to the instrumentation revert, so step 2 does not touch it. It must be deleted explicitly — `autostart.sh` is `exec_always` and re-runs the block on every sway reload, which would re-enable the units even after step 1:
 
-   ```
+   ```bash
    ## notification-logging — temporary debug system (see docs/notification-debugging.md §9)
    ## Re-run on every sway reload (autostart is exec_always) so units follow repo state.
    ## notify-health.service is the sole permanent component; the other three are temporary.
@@ -162,7 +162,7 @@ Execution steps (run in order):
 
 4. Remove the temporary unit files and reload the user manager. `clean-stale` never sweeps `*.service`/`*.timer` (`lib/helpers/clean_stale.sh:80`), so this is explicit:
 
-   ```
+   ```bash
    rm -f ~/.config/systemd/user/notify-observe.service ~/.config/systemd/user/notify-swaync-sub.service \
          ~/.config/systemd/user/notify-reconcile.service ~/.config/systemd/user/notify-reconcile.timer
    rm -f dotfiles/systemd/user/notify-observe.service dotfiles/systemd/user/notify-swaync-sub.service \
@@ -173,7 +173,7 @@ Execution steps (run in order):
    The four temporary helper binaries (`notify-observe`, `notify-swaync-sub`, `notify-reconcile`, `notify-log-send`) are swept automatically by `clean-stale` on the next `make tools`/`make` run (deleted-tool names are history-derived). `notify-health` stays.
 5. Delete the temporary day files and startup log. `notify-health.jsonl` is untouched:
 
-   ```
+   ```bash
    rm -f ~/.local/state/notify-debug/*.jsonl
    rmdir ~/.local/state/notify-debug 2>/dev/null || true
    rm -f ~/.local/state/notify-startup.log

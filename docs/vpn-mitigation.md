@@ -45,7 +45,7 @@ these reasons:
 Six layers, each catching different delivery vectors. No single layer is
 complete — the strength is in the overlap.
 
-```
+```text
 Layer 0: DNS Blocklist              — blocks VPN download URLs
 Layer 1: Browser Policy Hardening   — extension/DoH/proxy/download
 Layer 2: Enable-Time Artifact Gate  — VPN gate + package drift

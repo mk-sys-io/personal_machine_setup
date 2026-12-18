@@ -39,7 +39,7 @@ ripgrep's `.ignore` file is the inverse: git ignores it entirely, but ripgrep re
 
 Place markdown plan files in `plans/`. For complex features with multiple phases, use a subdirectory:
 
-```
+```text
 plans/
 ├── feature-name.md                # Single file
 └── large-feature/
@@ -68,7 +68,7 @@ Fires the plan-execution prompt. The plan is located in the assistant's own rece
 
 ## Example session
 
-```
+```text
 You and the agent agree on a plan in chat. The agent's last response contains the numbered steps. Switch to build mode, then fire :run.
 
   :run

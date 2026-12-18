@@ -28,7 +28,7 @@ or pastes the salt). Everything else is `make scout`.
 
 ### 0.2 First deploy
 
-```
+```bash
 cd /home/mike/linux_setup
 make scout
 ```
@@ -42,7 +42,7 @@ The salt is still the placeholder at this point — that is allowed on first cre
 Replace `LITELLM_SALT_KEY=__SALT_PLACEHOLDER_REPLACE_ME__` in
 `~/.config/scout/scout.env` with the real value, then:
 
-```
+```bash
 make scout
 ```
 
@@ -50,7 +50,7 @@ The secrets guard now passes; re-sync + enable.
 
 ### 0.4 Start the substrate (manual — make scout only enabled)
 
-```
+```bash
 systemctl --user start scout-pgdb.service
 # wait for healthy:
 systemctl --user is-active scout-pgdb.service
@@ -62,7 +62,7 @@ journalctl --user -u scout-litellm.service -n 20
 
 Smoke (master key from `scout.env`):
 
-```
+```bash
 K=$(grep '^LITELLM_MASTER_KEY=' ~/.config/scout/scout.env | cut -d= -f2-)
 curl -sS -H "Authorization: Bearer $K" http://127.0.0.1:4000/model/info | head
 ```
@@ -84,7 +84,7 @@ generic `openai/`-compatible path and has no hardcoded name — you invent one.
 
 Fallback without a browser (one-liner over the installed package):
 
-```
+```bash
 grep -rnE 'def _complete_<provider>|<PROVIDER>_API_KEY' \
   ~/.local/share/uv/tools/litellm/lib/python3.13/site-packages/litellm/main.py
 ```
@@ -127,7 +127,7 @@ Do this before §0.5 or the provider's models register but fail at chat time
 
 ### 0.5 Run the scout cycle (manual start)
 
-```
+```bash
 systemctl --user start scout.service
 journalctl --user -u scout.service -n 30
 tail -n1 "$(ls -t ~/.local/state/scout/report-*.md | head -1)"
@@ -139,7 +139,7 @@ The snapshot advances only because sync succeeded.
 
 ### 0.6 Arm the timer (manual start — make scout only enabled)
 
-```
+```bash
 systemctl --user start scout.timer
 systemctl --user list-timers scout.timer
 systemctl --user status scout-reloader.path
@@ -149,7 +149,7 @@ Upstream catalogs are polled every 2h (`OnUnitActiveSec` in `scout/units/scout.t
 
 ### 0.7 Verify a model end-to-end
 
-```
+```bash
 K=$(grep '^LITELLM_MASTER_KEY=' ~/.config/scout/scout.env | cut -d= -f2-)
 curl -sS http://127.0.0.1:4000/v1/chat/completions \
   -H "Authorization: Bearer $K" -H 'Content-Type: application/json' \
@@ -204,7 +204,7 @@ found (also argparse usage errors).
 Defaults are **relative to the current directory** (`providers/`, `blacklist.yaml`), so
 interactive runs must pass the absolute paths the unit uses, e.g.
 
-```
+```bash
 scout validate --providers-dir ~/.config/scout/providers --blacklist ~/.config/scout/blacklist.yaml
 ```
 

@@ -151,7 +151,7 @@ non-TTY always fast-forwards.
 
 Example (`--dry-run`, zero mutation):
 
-```
+```text
 40-backup: on-disk top-levels (NOT filter truth — excludes not applied):
   ~/Documents  780M  NEW-ON-DISK
   ...

@@ -106,7 +106,7 @@ python3 lib/61-ark-policy.py   # re-run policy pipeline (needs net)
 
 $mod = Super key. French keyboard layout (`xkb_layout "fr"`).
 
-**Core**
+### Core
 
 - `$mod+Return` — Open terminal (kitty)
 - `$mod+Space` — App launcher (rofi)
@@ -115,7 +115,7 @@ $mod = Super key. French keyboard layout (`xkb_layout "fr"`).
 - `$mod+Shift+r` — Reload Sway configuration
 - `$mod+slash` — Keybind cheatsheet (rofi)
 
-**System**
+### System
 
 - `$mod+v` — Toggle clipboard history (clipse TUI in floating kitty)
 - `$mod+Shift+v` — Clear all clipboard history
@@ -129,7 +129,7 @@ $mod = Super key. French keyboard layout (`xkb_layout "fr"`).
 - `$mod+e` — Text editor
 - `$mod+s` / `$mod+Shift+s` — Full / region screenshot
 
-**Windows & workspaces**
+### Windows & workspaces
 
 - `$mod+Shift+space` — Toggle floating
 - `$mod+Shift+f` — Toggle fullscreen
@@ -145,7 +145,7 @@ $mod = Super key. French keyboard layout (`xkb_layout "fr"`).
 - `$mod+Shift+1`–`$mod+Shift+5` — Move window to workspace 1–5
 - `$mod+Escape` — Cycle to next workspace
 
-**Hardware**
+### Hardware
 
 - `Brightness ↑/↓` — Increase / decrease brightness
 - `Volume ↑/↓` — Increase / decrease volume

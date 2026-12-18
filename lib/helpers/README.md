@@ -20,21 +20,21 @@ Helpers may serve any repo consumer (install steps, the Makefile, `tools/`); `to
 
 The rest of this file documents `opslog.py`.
 
-# opslog — shared Python logging module
+## opslog — shared Python logging module
 
 One importable logging module for every Python tool in this repo (ark, the vault
 rework, netmgr, the future `install.py`): a thin, opinionated layer over stdlib
 `logging` — the Python mirror of `lib/helpers/common.sh` logging. Stdlib only, zero deps.
 Source: `lib/helpers/opslog.py`; deployed to `/opt/ark/scripts/opslog.py`.
 
-## Quick reference
+### Quick reference
 
 - [Why](#why) · [Quick start](#quick-start) · [Levels](#levels)
 - [Destinations & verbosity](#destinations--verbosity) · [Session markers](#session-markers)
 - [Secrets](#secrets) · [Deploy](#deploy) · [Consumers](#consumers)
 - [Conventions](#conventions) · [Deliberately omitted](#deliberately-omitted)
 
-## Why
+### Why
 
 stdlib `logging` costs nothing and every guide builds on it, never replaces it. A
 hand-rolled console logger (like the old `seal_lib`) can't redirect to a file,
@@ -42,7 +42,7 @@ isn't thread-safe, and breaks when reused as a module. This module only packages
 the per-tool opinion — format, levels, destinations, step state, session markers —
 that would otherwise be copy-pasted across tools.
 
-## Quick start
+### Quick start
 
 ```python
 import opslog
@@ -57,7 +57,7 @@ Call `configure()` once at the entry point, never at import; helpers no-op until
 then. Smoke test: `python3 lib/helpers/opslog.py --self-test` (re-run with
 `--verbose`). Full API reference: the docstrings (`help(opslog)`).
 
-## Levels
+### Levels
 
 | Level | Value | Terminal default | Meaning |
 |---|---|---|---|
@@ -77,7 +77,7 @@ so the stdlib handler-level check (`record.levelno >= hdlr.level`) would drop
 the verbatim markers before custom code runs. Both handlers sit at level 0;
 filters admit RAW always plus `levelno >= floor`.
 
-## Destinations & verbosity
+### Destinations & verbosity
 
 - **File** (`file=`): full record, flush per entry (a SIGKILL never loses the
   tail). `mode="w"` truncates per run and re-chmods root 0640. Line format:
@@ -97,7 +97,7 @@ filters admit RAW always plus `levelno >= floor`.
   `add_cli_args()` are an optional convenience for developer-facing tools only —
   ark never exposes them; it reveals detail via `ark logs <cmd>`.
 
-## Session markers
+### Session markers
 
 `session(label)` / `end_session(label, status)` emit exact, message-only lines at
 RAW level — `=== START <label> ===` / `=== END <label>: <status> ===` — verbatim
@@ -106,7 +106,7 @@ machine-readable markers survive byte-for-byte. (What a marker *means* is the
 consumer's business — ark's abort gate keys off these lines; see the ark flow
 docs for that contract.)
 
-## Secrets
+### Secrets
 
 Never log secret **values** — the opslog is plaintext evidence excluded from
 timeshift restores. Messages describe the operation, not the value. Every secret
@@ -115,7 +115,7 @@ a scrubber filter redacts it from every record on both sinks — even a missed c
 site or an f-string can't leak a registered value. `redact(value)` registers and
 returns `"<redacted>"` for interpolation.
 
-## Deploy
+### Deploy
 
 Source: `lib/helpers/opslog.py`, copied by `lib/60-ark-deploy.py` to
 `/opt/ark/scripts/opslog.py` (root:root 644). ark/netmgr/vault — already on the
@@ -124,7 +124,7 @@ Source: `lib/helpers/opslog.py`, copied by `lib/60-ark-deploy.py` to
 in the repo (not only under `/opt/ark`) means bootstrap tools like the future
 `install.py` can log **before** ark exists — no circular dependency.
 
-## Consumers
+### Consumers
 
 - **ark** — `configure("ark", file=/opt/ark/logs/<cmd>.log, mode="w")` per
   command; session markers; no `--verbose` (detail via `ark logs`).
@@ -136,7 +136,7 @@ in the repo (not only under `/opt/ark`) means bootstrap tools like the future
   `configure("install", file=~/.config/install/install.<date>.log,
   mode="a")`; may opt into `add_cli_args()`.
 
-## Conventions
+### Conventions
 
 - Three output kinds, chosen by what the line is, never by convenience:
   - **Answers** — tables, listings, per-item results, dry-run previews — go
@@ -160,7 +160,7 @@ in the repo (not only under `/opt/ark`) means bootstrap tools like the future
 - Terminal output goes to **stderr**; **stdout is reserved for `data()` and
   machine payloads**.
 
-## Deliberately omitted
+### Deliberately omitted
 
 `dictConfig` (static vs per-tool variation); JSON/structlog/loguru (zero-dep
 single-operator CLIs); rotation (`mode="w"` per-run contract; stdlib
