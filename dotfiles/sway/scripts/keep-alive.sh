@@ -2,8 +2,8 @@
 # keep-alive.sh — suppress swayidle's DPMS/suspend timeouts while ON
 #
 # Usage:
-#   keep-alive.sh [toggle]   Flip state (default), notify on change
-#   keep-alive.sh on|off     Force state, notify only on change
+#   keep-alive.sh [toggle]   Flip state (default)
+#   keep-alive.sh on|off     Force state
 #   keep-alive.sh status     Print ON or OFF (power menu label)
 #   keep-alive.sh gate-dl CMD  Run shell-string CMD unless Keep Alive is
 #                              ON or a download is detected (swayidle hook
@@ -80,7 +80,7 @@ turn_off() {
 	rm -f "${FLAG}"
 }
 
-# set_state <on|off>: notify only when the state actually changes;
+# set_state <on|off>: apply only when the state actually changes;
 # a failed turn_on notifies and returns 1 with state unchanged.
 set_state() {
 	local want="$1" current
@@ -94,14 +94,8 @@ set_state() {
 			notify_failed "Cannot create ${FLAG} — state unchanged (OFF)" || true
 			return 1
 		fi
-		notify_log_send -a keep-alive -t 3000 -u low \
-			"Keep Alive: ON" \
-			"DPMS and suspend paused; screen still dims and locks (until toggled off, any suspend/resume, or reboot)" || true
 	else
 		turn_off
-		notify_log_send -a keep-alive -t 3000 -u low \
-			"Keep Alive: OFF" \
-			"DPMS and suspend resumed" || true
 	fi
 }
 
